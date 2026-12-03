@@ -40,14 +40,16 @@ pub struct Config {
     pub server: ServerConfig,
 }
 
-/// `[server]`, the settings of `fpkg server`, each `None` when no layer sets it. They are
-/// checked by the command that uses them, so that a mistake here does not stop the others.
+/// `[server]`, the settings of `fpkg server`, each `None` when no layer sets it. Each is
+/// kept as the text it was given (a number or a boolean as its decimal or `true`/`false`)
+/// and checked by `fpkg server`, so that a wrong value stops only that command; a key
+/// that `[server]` does not have is an error, as in every section.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerConfig {
     /// `stack`: the Docker Compose project the stack runs as.
     pub stack: Option<String>,
     /// `port`: the port on the host.
-    pub port: Option<u16>,
+    pub port: Option<String>,
     /// `map`: the map the server starts on.
     pub map: Option<String>,
     /// `workshop_collection`: the Workshop collection the server mounts, empty for none.
@@ -106,27 +108,31 @@ struct PackSection {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct ServerSection {
-    stack: Option<String>,
-    port: Option<u16>,
-    map: Option<String>,
+    stack: Option<Text>,
+    port: Option<Text>,
+    map: Option<Text>,
     workshop_collection: Option<Text>,
-    db: Option<String>,
-    env: Option<String>,
+    db: Option<Text>,
+    env: Option<Text>,
 }
 
-/// A value written as a string or as a whole number (a Workshop ID).
+/// A value of `[server]`: any TOML scalar, kept as text for `fpkg server` to check.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Text {
     String(String),
-    Number(u64),
+    Integer(i64),
+    Float(f64),
+    Bool(bool),
 }
 
 impl Text {
     fn into_string(self) -> String {
         match self {
             Text::String(s) => s,
-            Text::Number(n) => n.to_string(),
+            Text::Integer(n) => n.to_string(),
+            Text::Float(n) => n.to_string(),
+            Text::Bool(b) => b.to_string(),
         }
     }
 }
@@ -247,15 +253,16 @@ impl Config {
         }
         if let Some(s) = f.server {
             let server = &mut self.server;
-            replace(&mut server.stack, s.stack);
-            replace(&mut server.port, s.port);
-            replace(&mut server.map, s.map);
-            replace(
-                &mut server.workshop_collection,
-                s.workshop_collection.map(Text::into_string),
-            );
-            replace(&mut server.db, s.db);
-            replace(&mut server.env, s.env);
+            for (field, value) in [
+                (&mut server.stack, s.stack),
+                (&mut server.port, s.port),
+                (&mut server.map, s.map),
+                (&mut server.workshop_collection, s.workshop_collection),
+                (&mut server.db, s.db),
+                (&mut server.env, s.env),
+            ] {
+                replace(field, value.map(Text::into_string));
+            }
         }
         Ok(())
     }
@@ -291,15 +298,10 @@ impl Config {
         if let Some(v) = num(&["FPKG_PACK_COMPRESSION"])? {
             self.compression = v;
         }
-        if let Some((n, v)) = env(&["FPKG_SERVER_PORT"]) {
-            self.server.port = Some(v.trim().parse::<u16>().map_err(|_| ConfigError::Env {
-                name: n,
-                message: format!("'{v}' is not a port"),
-            })?);
-        }
         let server = &mut self.server;
         for (name, field) in [
             ("FPKG_SERVER_STACK", &mut server.stack),
+            ("FPKG_SERVER_PORT", &mut server.port),
             ("FPKG_SERVER_MAP", &mut server.map),
             (
                 "FPKG_SERVER_WORKSHOP_COLLECTION",
@@ -444,15 +446,21 @@ mod tests {
             c.server,
             ServerConfig {
                 stack: Some("mine".into()),
-                port: Some(27200),
+                port: Some("27200".into()),
                 map: Some("rp_city24_v2".into()),
                 workshop_collection: Some(String::new()),
                 db: Some("postgres".into()),
                 env: None,
             }
         );
-        std::fs::write(&project, "[server]\nport = 70000\n").unwrap();
-        assert!(c.apply_file(&project).is_err(), "a port above 65535");
+        std::fs::write(&project, "[server]\nport = 70000\ndb = true\n").unwrap();
+        c.apply_file(&project).unwrap();
+        assert_eq!(
+            c.server.port.as_deref(),
+            Some("70000"),
+            "checked by fpkg server"
+        );
+        assert_eq!(c.server.db.as_deref(), Some("true"));
         std::fs::write(&project, "[server]\nname = \"x\"\n").unwrap();
         assert!(c.apply_file(&project).is_err(), "an unknown key");
     }
