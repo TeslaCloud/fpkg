@@ -995,12 +995,12 @@ fn names(resources: &[&Resource]) -> String {
         .join(" ")
 }
 
-/// The error for a stack that fpkg did not start.
+/// The error for a stack that fpkg did not start, which may be someone else's.
 fn not_ours(stack: &str) -> anyhow::Error {
     exit(
         EXIT_HUMAN,
         format!(
-            "the stack {stack} was not started by fpkg server, which leaves it as it is: choose another --stack, or remove it yourself with docker compose -p {stack} down"
+            "the stack {stack} was not started by fpkg server, which leaves it as it is: choose another --stack. Only if the stack is yours and you no longer need it, docker compose -p {stack} down removes it"
         ),
     )
 }
