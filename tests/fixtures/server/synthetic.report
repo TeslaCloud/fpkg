@@ -1,0 +1,30 @@
+5 Lua error(s), 4 lua_shared warning(s):
+
+lua_shared: hl2rp/schema/sh_old.lua: string.len is deprecated
+
+#lua_shared: hl2rp/schema/sh_old.lua: string.len is deprecated
+(2 times)
+
+NL: hl2rp/plugins/doors/sh_plugin.lua: a global is assigned in a function
+
+hl2rp/plugins/doors/sv_hooks.lua:12:5: warning: unused variable 'door'
+(2 times)
+
+[ERROR] addons/x/lua/autorun/x.lua:4: attempt to index a nil value
+  1. unknown - addons/x/lua/autorun/x.lua:4
+
+   2. include - [C]:-1
+(2 times)
+
+[ERROR] gamemodes/hl2rp/packages/flux/lib/x.lua:1: boom
+  1. error - [C]:-1
+
+Flux: a hook failed (PlayerSpawn):
+gamemodes/hl2rp/plugins/a/sv_hooks.lua:9: bad argument #1 to 'IsValid'
+  1. fn - gamemodes/hl2rp/plugins/a/sv_hooks.lua:9
+  from gamemodes/hl2rp/packages/flux/lib/hooks.lua:40
+
+second red then still red
+and closed
+
+[ERROR] carriage

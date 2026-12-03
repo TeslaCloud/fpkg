@@ -1,0 +1,8 @@
+2 Lua error(s), 0 lua_shared warning(s):
+
+fpkg red test
+(2 times)
+
+[ERROR] lua_run:1: in a timer
+  1. error - [C]:-1
+   2. unknown - lua_run:1

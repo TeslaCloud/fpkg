@@ -3,6 +3,7 @@
 
 #[path = "../support/mock_registry.rs"]
 mod mock_registry;
+mod server;
 mod tasks;
 
 use std::io::Write;

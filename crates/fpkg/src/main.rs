@@ -40,7 +40,9 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "URL", help_heading = GLOBAL)]
     pub registry: Option<String>,
     /// What IS_DEVELOPMENT, IS_TEST and IS_PRODUCTION say in the spec sandbox
-    /// (default: production); tasks see it as fpkg.env
+    /// (default: production); tasks see it as fpkg.env. For fpkg server, the
+    /// environment of Flux on the server (default: [server] env, else
+    /// development)
     #[arg(
         long,
         global = true,
@@ -298,9 +300,163 @@ pub enum Cmd {
         )]
         words: Vec<String>,
     },
+    /// The development server of a gamemode project: a Garry's Mod server in
+    /// Docker that runs the project with its packages from where they resolve
+    /// on the host, through the docker-compose.yml of the project's flux
+    /// checkout. Each stack is a Compose project of its own (--stack), so that
+    /// several run side by side
+    Server {
+        #[command(subcommand)]
+        action: ServerCmd,
+    },
     /// A task name used as a command: `fpkg db:migrate STEP=2`
     #[command(external_subcommand)]
     External(Vec<String>),
+}
+
+/// What `fpkg server` does.
+#[derive(Subcommand, Debug)]
+pub enum ServerCmd {
+    /// Start the stack afresh, wait until Flux has booted and report the Lua
+    /// errors and lua_shared warnings of the boot (exit 1 when there are any, or
+    /// when the server did not boot)
+    Up {
+        #[command(flatten)]
+        start: ServerStart,
+    },
+    /// Follow the log until Flux has booted, then report its Lua errors and
+    /// lua_shared warnings (exit 1 when there are any, or when the server did
+    /// not boot)
+    Wait {
+        #[command(flatten)]
+        stack: ServerStack,
+        /// How long to wait for the boot, in seconds
+        #[arg(long, value_name = "SECONDS", default_value_t = 300.0, value_parser = seconds)]
+        timeout: f64,
+    },
+    /// Report the Lua errors and lua_shared warnings of the log since the
+    /// server started, without waiting (exit 1 when there are any)
+    Errors {
+        #[command(flatten)]
+        stack: ServerStack,
+    },
+    /// The log of the server since it started, without colors. The words after
+    /// the options are passed to docker logs (--tail 50, --timestamps)
+    Logs {
+        #[command(flatten)]
+        stack: ServerStack,
+        /// Keep printing what the server prints, until Ctrl+C
+        #[arg(short, long)]
+        follow: bool,
+        /// Options of docker logs
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "ARGS"
+        )]
+        args: Vec<String>,
+    },
+    /// Type a command into the server console and print what it answers
+    /// (`status`, `lua_run print(1)`). Every word after the options is the
+    /// command's
+    Console {
+        #[command(flatten)]
+        stack: ServerStack,
+        /// After the answer, also take what the console prints until it has
+        /// been quiet this long, which catches answers that come from database
+        /// callbacks
+        #[arg(long, value_name = "SECONDS", default_value_t = 1.0, value_parser = seconds)]
+        idle: f64,
+        /// The console command
+        #[arg(
+            required = true,
+            num_args = 1..,
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "COMMAND"
+        )]
+        command: Vec<String>,
+    },
+    /// Start the stack afresh, wait and report as up does, then remove the
+    /// stack (its volumes stay)
+    Check {
+        #[command(flatten)]
+        start: ServerStart,
+    },
+    /// Stop and remove the stack: its containers and its network
+    Down {
+        #[command(flatten)]
+        stack: ServerStack,
+        /// Also remove its volumes: the databases and everything else the
+        /// server keeps
+        #[arg(long)]
+        volumes: bool,
+    },
+    /// Build the development image (docker compose build). The words after the
+    /// options are passed to docker compose build (--no-cache-filter lua_shared)
+    Build {
+        /// The flux checkout whose Dockerfile.dev to build (default: where
+        /// packages/flux of the project resolves)
+        #[arg(long, value_name = "DIR")]
+        flux: Option<PathBuf>,
+        /// Options of docker compose build
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "ARGS"
+        )]
+        args: Vec<String>,
+    },
+    /// The stacks that fpkg server started, running or not: stack, state,
+    /// port, database and project
+    List,
+}
+
+/// The stack a `fpkg server` command works on.
+#[derive(clap::Args, Debug)]
+pub struct ServerStack {
+    /// The Docker Compose project of the stack (default: [server] stack, else
+    /// fpkg-<project id>)
+    #[arg(long, value_name = "NAME")]
+    pub stack: Option<String>,
+}
+
+/// How `fpkg server up` and `check` start the stack.
+#[derive(clap::Args, Debug)]
+pub struct ServerStart {
+    #[command(flatten)]
+    pub stack: ServerStack,
+    /// The database (default: [server] db, else sqlite)
+    #[arg(long, value_parser = ["sqlite", "postgres", "mariadb"])]
+    pub db: Option<String>,
+    /// The port of the server on the host (default: [server] port, else 27115)
+    #[arg(long)]
+    pub port: Option<u16>,
+    /// The map to start on (default: [server] map, else the compose file's,
+    /// gm_construct)
+    #[arg(long)]
+    pub map: Option<String>,
+    /// The Workshop collection the server downloads and mounts, empty for none
+    /// (default: [server] workshop_collection, else the compose file's)
+    #[arg(long, value_name = "ID")]
+    pub workshop_collection: Option<String>,
+    /// The flux checkout to run as packages/flux (default: where packages/flux
+    /// of the project resolves)
+    #[arg(long, value_name = "DIR")]
+    pub flux: Option<PathBuf>,
+    /// How long to wait for the boot, in seconds
+    #[arg(long, value_name = "SECONDS", default_value_t = 300.0, value_parser = seconds)]
+    pub timeout: f64,
+}
+
+/// A number of seconds, from 0 to a year.
+fn seconds(s: &str) -> Result<f64, String> {
+    match s.trim().parse::<f64>() {
+        Ok(v) if (0.0..=31_536_000.0).contains(&v) => Ok(v),
+        _ => Err(format!(
+            "'{s}' is not a number of seconds from 0 to 31536000"
+        )),
+    }
 }
 
 /// What `fpkg new` scaffolds.
