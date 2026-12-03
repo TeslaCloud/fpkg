@@ -68,7 +68,7 @@ pub fn init(ctx: &Ctx, dir: Option<PathBuf>) -> Result<()> {
     if fpkg_core::project::gamemode_name(&dir).is_some() {
         ctx.out.note("it has a gamemode <name>.txt, so it is a gamemode project: add s.depends('flux', '~> 0.9') and run fpkg install");
     } else {
-        ctx.out.note("without a gamemode <name>.txt its root is a package; a schema needs one (fpkg new schema <name> scaffolds a whole gamemode project)");
+        ctx.out.note("without a gamemode <name>.txt its root is a package; a gamemode project needs one (fpkg new project <name> scaffolds one)");
     }
     if ctx.out.json {
         ctx.out.json(&json!({ "project": dir }));

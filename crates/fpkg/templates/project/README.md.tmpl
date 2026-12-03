@@ -1,12 +1,12 @@
 # {{title}}
 
-A schema for the Flux framework.
+A gamemode project for the Flux framework.
 
 {{docker_readme}}## Running it on a server without Docker
 
 Put this repository into `garrysmod/gamemodes` of the server, in a folder named `{{id}}`, run
 `fpkg install --locked` anywhere in the server folder to install Flux and the other packages of the
-schema, at the versions of `fpkg.lock`, into its `packages` folder, and start the server with
+project, at the versions of `fpkg.lock`, into its `packages` folder, and start the server with
 `+gamemode {{id}}`. `fpkg install` also copies the binary modules of the packages into
 `garrysmod/lua/bin` and creates `garrysmod/lua/_flux`, where Flux writes generated files. The
 configuration of the server goes into `gamemodes/{{id}}/config/`.
@@ -27,7 +27,7 @@ Commit `fpkg.lock`, so that every server installs the same versions with `fpkg i
 A lock written while flux is linked locks the checkout, which a server does not have: before you
 commit it, lock the published version with `fpkg unlink flux && fpkg lock`.
 
-The schema itself lives in `schema/`, and `{{id}}.yml` picks the plugins of Flux it loads and
-sets config values. `fpkg new plugin <name>` adds a plugin to `plugins/`, which loads with the
-schema, and `fpkg new package <name>` adds a package to `packages/`, which loads once
+The code of the project lives in `project/`, and `{{id}}.yml` picks the plugins of Flux it loads
+and sets config values. `fpkg new plugin <name>` adds a plugin to `plugins/`, which loads with the
+project, and `fpkg new package <name>` adds a package to `packages/`, which loads once
 `packagespec.lua` depends on it.

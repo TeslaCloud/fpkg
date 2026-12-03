@@ -743,14 +743,14 @@ mod tests {
         );
     }
 
-    const TEMPLATE: &str = "Package:describe(function(s)\n  s.name        = 'My Schema'\n  s.version     = '0.1.0'\n\n  s.depends('flux', '~> 0.9')\n\n  -- Uncomment the dependency of the database driver the server uses, then run `fpkg install`.\n  -- SQLite needs none. MySQL and MariaDB use mysqloo, which is not an fpkg package yet:\n  -- copy its module to garrysmod/lua/bin by hand.\n  -- s.depends 'gmsv_pg'\nend)\n";
+    const TEMPLATE: &str = "Package:describe(function(s)\n  s.name        = 'My Project'\n  s.version     = '0.1.0'\n\n  s.depends('flux', '~> 0.9')\n\n  -- Uncomment the dependency of the database driver the server uses, then run `fpkg install`.\n  -- SQLite needs none. MySQL and MariaDB use mysqloo, which is not an fpkg package yet:\n  -- copy its module to garrysmod/lua/bin by hand.\n  -- s.depends 'gmsv_pg'\nend)\n";
 
     #[test]
     fn uncomments_a_commented_depends() {
         let out = add(TEMPLATE, "gmsv_pg", Some("~> 2.0")).unwrap();
         assert_eq!(
             out,
-            "Package:describe(function(s)\n  s.name        = 'My Schema'\n  s.version     = '0.1.0'\n\n  s.depends('flux', '~> 0.9')\n\n  s.depends('gmsv_pg', '~> 2.0')\nend)\n",
+            "Package:describe(function(s)\n  s.name        = 'My Project'\n  s.version     = '0.1.0'\n\n  s.depends('flux', '~> 0.9')\n\n  s.depends('gmsv_pg', '~> 2.0')\nend)\n",
             "the comment that says to uncomment it goes with it"
         );
         assert_eq!(out.matches("gmsv_pg").count(), 1, "no duplicate: {out}");

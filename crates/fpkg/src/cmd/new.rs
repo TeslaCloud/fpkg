@@ -1,5 +1,5 @@
-//! `fpkg new <kind> <name>`: scaffolds a schema, a package, a Flux plugin or a
-//! Garry's Mod addon from the templates in `crates/fpkg/templates/`.
+//! `fpkg new <kind> <name>`: scaffolds a gamemode project, a package, a Flux
+//! plugin or a Garry's Mod addon from the templates in `crates/fpkg/templates/`.
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +12,7 @@ use serde_json::json;
 use super::{Ctx, exit};
 use crate::{EXIT_HUMAN, NewKind};
 
-/// The constraint on flux of a new schema without `--flux`.
+/// The constraint on flux of a new gamemode project without `--flux`.
 pub const DEFAULT_FLUX: &str = "~> 0.9";
 
 macro_rules! tmpl {
@@ -24,53 +24,70 @@ macro_rules! tmpl {
 /// A template: the destination path (relative, may hold placeholders) and the text.
 type Template = (&'static str, &'static str);
 
-const SCHEMA: &[Template] = &[
-    ("{{id}}.txt", tmpl!("schema/gamemode.txt")),
-    ("packagespec.lua", tmpl!("schema/packagespec.lua")),
-    ("gamemode/init.lua", tmpl!("schema/gamemode/init.lua")),
-    ("gamemode/cl_init.lua", tmpl!("schema/gamemode/cl_init.lua")),
-    ("{{id}}.yml", tmpl!("schema/gamemode.yml")),
-    (".gitignore", tmpl!("schema/gitignore")),
-    ("config/.gitkeep", tmpl!("schema/config/gitkeep")),
-    (".proofreader.yml", tmpl!("schema/proofreader.yml")),
-    ("README.md", tmpl!("schema/README.md")),
-    ("schema/sh_schema.lua", tmpl!("schema/schema/sh_schema.lua")),
-    ("schema/cl_hooks.lua", tmpl!("schema/schema/cl_hooks.lua")),
-    ("schema/sv_hooks.lua", tmpl!("schema/schema/sv_hooks.lua")),
+const GAMEMODE_PROJECT: &[Template] = &[
+    ("{{id}}.txt", tmpl!("project/gamemode.txt")),
+    ("packagespec.lua", tmpl!("project/packagespec.lua")),
+    ("gamemode/init.lua", tmpl!("project/gamemode/init.lua")),
     (
-        "schema/factions/sh_citizen.lua",
-        tmpl!("schema/schema/factions/sh_citizen.lua"),
+        "gamemode/cl_init.lua",
+        tmpl!("project/gamemode/cl_init.lua"),
+    ),
+    ("{{id}}.yml", tmpl!("project/gamemode.yml")),
+    (".gitignore", tmpl!("project/gitignore")),
+    ("config/.gitkeep", tmpl!("project/config/gitkeep")),
+    (".proofreader.yml", tmpl!("project/proofreader.yml")),
+    ("README.md", tmpl!("project/README.md")),
+    (
+        "project/sh_project.lua",
+        tmpl!("project/project/sh_project.lua"),
     ),
     (
-        "schema/languages/en.yml",
-        tmpl!("schema/schema/languages/en.yml"),
+        "project/cl_hooks.lua",
+        tmpl!("project/project/cl_hooks.lua"),
     ),
     (
-        "schema/themes/cl_{{id}}.lua",
-        tmpl!("schema/schema/themes/cl_theme.lua"),
+        "project/sv_hooks.lua",
+        tmpl!("project/project/sv_hooks.lua"),
+    ),
+    (
+        "project/factions/sh_citizen.lua",
+        tmpl!("project/project/factions/sh_citizen.lua"),
+    ),
+    (
+        "project/languages/en.yml",
+        tmpl!("project/project/languages/en.yml"),
+    ),
+    (
+        "project/themes/cl_{{id}}.lua",
+        tmpl!("project/project/themes/cl_theme.lua"),
     ),
 ];
 
-/// The container setup of a default schema, unless `--skip-docker`. The README
-/// gets the section of `README_DOCKER` and `.gitignore` the override file.
-const SCHEMA_DOCKER: &[Template] = &[
-    ("Dockerfile", tmpl!("schema/Dockerfile")),
-    ("docker-compose.yml", tmpl!("schema/docker-compose.yml")),
-    (".dockerignore", tmpl!("schema/dockerignore")),
+/// The container setup of a default gamemode project, unless `--skip-docker`.
+/// The README gets the section of `README_DOCKER` and `.gitignore` the
+/// override file.
+const GAMEMODE_PROJECT_DOCKER: &[Template] = &[
+    ("Dockerfile", tmpl!("project/Dockerfile")),
+    ("docker-compose.yml", tmpl!("project/docker-compose.yml")),
+    (".dockerignore", tmpl!("project/dockerignore")),
 ];
 
-const README_DOCKER: &str = tmpl!("schema/README.docker.md");
+const README_DOCKER: &str = tmpl!("project/README.docker.md");
 
-/// What a schema needs to boot: Flux includes `schema/sh_schema.lua`
-/// unconditionally. Without `<id>.yml` the schema loads no plugins.
-const SCHEMA_MINIMAL: &[Template] = &[
-    ("{{id}}.txt", tmpl!("schema/gamemode.txt")),
-    ("packagespec.lua", tmpl!("schema/packagespec.lua")),
-    ("gamemode/init.lua", tmpl!("schema/gamemode/init.lua")),
-    ("gamemode/cl_init.lua", tmpl!("schema/gamemode/cl_init.lua")),
+/// What a gamemode project needs to boot: Flux includes
+/// `project/sh_project.lua` unconditionally. Without `<id>.yml` the project
+/// loads no plugins.
+const GAMEMODE_PROJECT_MINIMAL: &[Template] = &[
+    ("{{id}}.txt", tmpl!("project/gamemode.txt")),
+    ("packagespec.lua", tmpl!("project/packagespec.lua")),
+    ("gamemode/init.lua", tmpl!("project/gamemode/init.lua")),
     (
-        "schema/sh_schema.lua",
-        tmpl!("schema/schema/sh_schema.minimal.lua"),
+        "gamemode/cl_init.lua",
+        tmpl!("project/gamemode/cl_init.lua"),
+    ),
+    (
+        "project/sh_project.lua",
+        tmpl!("project/project/sh_project.minimal.lua"),
     ),
 ];
 
@@ -157,8 +174,8 @@ pub struct Vars {
     pub author: String,
     pub date: String,
     pub flux: String,
-    /// Whether a schema gets the container setup: `{{docker_readme}}` and
-    /// `{{docker_gitignore}}` are empty without it.
+    /// Whether a gamemode project gets the container setup:
+    /// `{{docker_readme}}` and `{{docker_gitignore}}` are empty without it.
     pub docker: bool,
 }
 
@@ -282,16 +299,23 @@ fn words(id: &str) -> impl Iterator<Item = String> + '_ {
     })
 }
 
-/// The files of a new schema, by path relative to its directory. A minimal
-/// schema never has the container setup.
-pub fn schema_files(vars: &Vars, minimal: bool, docker: bool) -> Vec<(String, String)> {
+/// The files of a new gamemode project, by path relative to its directory. A
+/// minimal one never has the container setup.
+pub fn gamemode_project_files(vars: &Vars, minimal: bool, docker: bool) -> Vec<(String, String)> {
     let vars = Vars {
         docker: docker && !minimal,
         ..vars.clone()
     };
-    let mut files = render_all(if minimal { SCHEMA_MINIMAL } else { SCHEMA }, &vars);
+    let mut files = render_all(
+        if minimal {
+            GAMEMODE_PROJECT_MINIMAL
+        } else {
+            GAMEMODE_PROJECT
+        },
+        &vars,
+    );
     if vars.docker {
-        files.extend(render_all(SCHEMA_DOCKER, &vars));
+        files.extend(render_all(GAMEMODE_PROJECT_DOCKER, &vars));
     }
     files
 }
@@ -339,7 +363,7 @@ pub struct NewOpts {
 
 fn kind_name(kind: NewKind) -> &'static str {
     match kind {
-        NewKind::Schema => "schema",
+        NewKind::Project => "project",
         NewKind::Package => "package",
         NewKind::Plugin => "plugin",
         NewKind::Addon => "addon",
@@ -358,7 +382,7 @@ pub fn new(ctx: &Ctx, opts: NewOpts) -> Result<()> {
     } = opts;
     if let Some(reason) = PackageId::problem(&name) {
         let what = match kind {
-            NewKind::Schema => "a schema (gamemode) name",
+            NewKind::Project => "a gamemode project name",
             NewKind::Package => "a package id",
             NewKind::Plugin => "a plugin id",
             NewKind::Addon => "an addon name",
@@ -368,20 +392,20 @@ pub fn new(ctx: &Ctx, opts: NewOpts) -> Result<()> {
             format!("'{name}' cannot be {what}: {reason} (^[a-z][a-z0-9_]{{0,63}}$)"),
         ));
     }
-    if flux.is_some() && kind != NewKind::Schema {
+    if flux.is_some() && kind != NewKind::Project {
         return Err(exit(
             EXIT_HUMAN,
             format!(
-                "--flux is for fpkg new schema; a new {} does not depend on flux",
+                "--flux is for fpkg new project; a new {} does not depend on flux",
                 kind_name(kind)
             ),
         ));
     }
-    if skip_docker && kind != NewKind::Schema {
+    if skip_docker && kind != NewKind::Project {
         return Err(exit(
             EXIT_HUMAN,
             format!(
-                "--skip-docker is for fpkg new schema; a new {} has no container setup",
+                "--skip-docker is for fpkg new project; a new {} has no container setup",
                 kind_name(kind)
             ),
         ));
@@ -411,7 +435,7 @@ pub fn new(ctx: &Ctx, opts: NewOpts) -> Result<()> {
         docker: false,
     };
     match kind {
-        NewKind::Schema => new_schema(ctx, &vars, minimal, !skip_docker),
+        NewKind::Project => new_gamemode_project(ctx, &vars, minimal, !skip_docker),
         NewKind::Package => new_package(ctx, &vars, minimal),
         NewKind::Plugin => new_plugin(ctx, &vars, minimal),
         NewKind::Addon => new_addon(ctx, &vars, minimal),
@@ -487,15 +511,15 @@ fn finish(
     Ok(true)
 }
 
-fn new_schema(ctx: &Ctx, vars: &Vars, minimal: bool, docker: bool) -> Result<()> {
+fn new_gamemode_project(ctx: &Ctx, vars: &Vars, minimal: bool, docker: bool) -> Result<()> {
     let dir = fresh_dir(&vars.id)?;
     if finish(
         ctx,
-        NewKind::Schema,
+        NewKind::Project,
         vars,
         &dir,
         &dir,
-        &schema_files(vars, minimal, docker),
+        &gamemode_project_files(vars, minimal, docker),
     )? {
         let compose = if docker && !minimal {
             "  docker compose up                    starts a server with it (README.md)\nor copy"
@@ -523,7 +547,7 @@ fn new_package(ctx: &Ctx, vars: &Vars, minimal: bool) -> Result<()> {
             &package_files(vars, minimal, true),
         )? {
             ctx.out.note(&format!(
-                "\nNext:\n  cd {id}\n  fpkg check\n\nTo use it from a schema, run in the schema:\n  fpkg link {}\n  {:<37}declares s.depends('{id}', ...) in its {SPEC_FILE}, locks and installs",
+                "\nNext:\n  cd {id}\n  fpkg check\n\nTo use it from a gamemode project, run in the project:\n  fpkg link {}\n  {:<37}declares s.depends('{id}', ...) in its {SPEC_FILE}, locks and installs",
                 dir.display(),
                 format!("fpkg add {id}")
             ));
@@ -638,11 +662,11 @@ fn new_plugin(ctx: &Ctx, vars: &Vars, minimal: bool) -> Result<()> {
         return Ok(());
     }
     let note = match &project {
-        Some(p) if p.gamemode => format!("Next: the schema loads every plugin in {}, so {id} loads with it.", base.display()),
+        Some(p) if p.gamemode => format!("Next: the project loads every plugin in {}, so {id} loads with it.", base.display()),
         Some(p) if p.id == "flux" => format!(
-            "Next: Flux loads one of its own plugins only when a schema depends on it: add {id} to depends in the schema's <schema>.yml, or to a profile in config/profiles.yml."
+            "Next: Flux loads one of its own plugins only when a gamemode project depends on it: add {id} to depends in the project's <project>.yml, or to a profile in config/profiles.yml."
         ),
-        _ => "Next: move the plugin into the plugins/ folder of a schema, which loads every plugin in it.".to_string(),
+        _ => "Next: move the plugin into the plugins/ folder of a gamemode project, which loads every plugin in it.".to_string(),
     };
     ctx.out.note(&format!("\n{note}"));
     Ok(())

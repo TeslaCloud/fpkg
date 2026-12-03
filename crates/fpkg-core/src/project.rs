@@ -20,7 +20,7 @@ pub const GAMEMODES_DIR: &str = "gamemodes";
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectError {
     #[error(
-        "not inside an fpkg project (looked from {0} up for a {SPEC_FILE}). Create one with `fpkg new schema <name>` or `fpkg init`, or pass --project <dir>"
+        "not inside an fpkg project (looked from {0} up for a {SPEC_FILE}). Create one with `fpkg new project <name>` or `fpkg init`, or pass --project <dir>"
     )]
     NotFound(PathBuf),
     #[error(
@@ -69,8 +69,8 @@ pub struct Project {
 }
 
 /// Whether `dir` marks a project root by itself: a spec and `packages/`, a
-/// lock, or a spec and a gamemode `<name>.txt` (a fresh clone of a schema has
-/// neither of the others).
+/// lock, or a spec and a gamemode `<name>.txt` (a fresh clone of a gamemode project
+/// has neither of the others).
 fn marks_project(dir: &Path) -> bool {
     let spec = dir.join(SPEC_FILE).is_file();
     (spec && dir.join(PACKAGES_DIR).is_dir())
@@ -914,9 +914,9 @@ mod tests {
     #[test]
     fn project_ids() {
         let t = tempfile::tempdir().unwrap();
-        let d = t.path().join("My-Schema");
+        let d = t.path().join("My-Project");
         std::fs::create_dir(&d).unwrap();
-        assert_eq!(project_id(&d), "my_schema");
+        assert_eq!(project_id(&d), "my_project");
         std::fs::write(
             d.join("packagespec.lua"),
             "Package:describe(function(s)\n  s.id      = 'spec_id' -- the package\nend)\n",
@@ -927,18 +927,18 @@ mod tests {
             "spec_id",
             "s.id comes before the directory name"
         );
-        std::fs::write(d.join("myschema.txt"), "\"myschema\"\n{\n}\n").unwrap();
-        assert_eq!(project_id(&d), "myschema", "the gamemode name comes first");
+        std::fs::write(d.join("myproject.txt"), "\"myproject\"\n{\n}\n").unwrap();
+        assert_eq!(project_id(&d), "myproject", "the gamemode name comes first");
         let p = Project::new(d.clone());
         assert!(p.gamemode);
-        assert_eq!(p.id, "myschema");
+        assert_eq!(p.id, "myproject");
         std::fs::write(
             d.join("packagespec.lua"),
             "Package:describe(function(s) s.id = 'Bad' end)\n",
         )
         .unwrap();
-        std::fs::remove_file(d.join("myschema.txt")).unwrap();
-        assert_eq!(project_id(&d), "my_schema", "an invalid s.id is ignored");
+        std::fs::remove_file(d.join("myproject.txt")).unwrap();
+        assert_eq!(project_id(&d), "my_project", "an invalid s.id is ignored");
     }
 
     #[test]
@@ -983,7 +983,7 @@ mod tests {
     fn server_trees() {
         let t = tempfile::tempdir().unwrap();
         let server = t.path().canonicalize().unwrap().join("srv");
-        let gm = server.join("garrysmod/gamemodes/myschema");
+        let gm = server.join("garrysmod/gamemodes/myproject");
         std::fs::create_dir_all(&gm).unwrap();
         std::fs::create_dir_all(server.join("garrysmod/gamemodes/sandbox")).unwrap();
         std::fs::create_dir_all(server.join("garrysmod/addons/x")).unwrap();
@@ -992,7 +992,7 @@ mod tests {
             "Package:describe(function(s) end)\n",
         )
         .unwrap();
-        std::fs::write(gm.join("myschema.txt"), "\"myschema\"\n{\n}\n").unwrap();
+        std::fs::write(gm.join("myproject.txt"), "\"myproject\"\n{\n}\n").unwrap();
         std::fs::write(
             server.join("garrysmod/gamemodes/sandbox/sandbox.txt"),
             "\"sandbox\"\n{\n}\n",
@@ -1012,7 +1012,7 @@ mod tests {
         assert!(server_root(&gm).is_err());
         let ps = server_projects(&server).unwrap();
         assert_eq!(ps.len(), 1, "sandbox has no spec");
-        assert_eq!(ps[0].id, "myschema");
+        assert_eq!(ps[0].id, "myproject");
         assert_eq!(ps[0].server.as_deref(), Some(server.as_path()));
         assert_eq!(
             Project::at(&gm).unwrap().server.as_deref(),
@@ -1025,22 +1025,22 @@ mod tests {
     fn a_linked_gamemode_folder_keeps_its_server() {
         let t = tempfile::tempdir().unwrap();
         let base = t.path().canonicalize().unwrap();
-        let checkout = base.join("code/myschema");
+        let checkout = base.join("code/myproject");
         std::fs::create_dir_all(&checkout).unwrap();
         std::fs::write(
             checkout.join("packagespec.lua"),
             "Package:describe(function(s) end)\n",
         )
         .unwrap();
-        std::fs::write(checkout.join("myschema.txt"), "\"myschema\"\n{\n}\n").unwrap();
+        std::fs::write(checkout.join("myproject.txt"), "\"myproject\"\n{\n}\n").unwrap();
         let gamemodes = base.join("srv/garrysmod/gamemodes");
         std::fs::create_dir_all(&gamemodes).unwrap();
-        std::os::unix::fs::symlink(&checkout, gamemodes.join("myschema")).unwrap();
-        let p = Project::at(&gamemodes.join("myschema")).unwrap();
+        std::os::unix::fs::symlink(&checkout, gamemodes.join("myproject")).unwrap();
+        let p = Project::at(&gamemodes.join("myproject")).unwrap();
         assert_eq!(p.root, checkout);
         assert_eq!(p.server.as_deref(), Some(base.join("srv").as_path()));
         assert!(Project::at(&checkout).unwrap().server.is_none());
-        let p = Project::discover(&gamemodes.join("myschema")).unwrap();
+        let p = Project::discover(&gamemodes.join("myproject")).unwrap();
         assert_eq!(p.server.as_deref(), Some(base.join("srv").as_path()));
     }
 
@@ -1138,7 +1138,7 @@ mod tests {
     fn gamemode_txt_is_read_as_the_game_reads_it() {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path();
-        std::fs::write(dir.join("readme.txt"), "\"hl2rp\" is a schema\n").unwrap();
+        std::fs::write(dir.join("readme.txt"), "\"hl2rp\" is a project\n").unwrap();
         for text in [
             "\"hl2rp\"\n{\n}\n",
             "\u{feff}// The gamemode.\r\n  // Two comments.\n\"HL2RP\"\n{\n}\n",
@@ -1184,7 +1184,7 @@ mod tests {
     #[test]
     fn relative_paths() {
         assert_eq!(
-            relative_path(Path::new("/x/schema/packages"), Path::new("/x/flux-ce")).unwrap(),
+            relative_path(Path::new("/x/project/packages"), Path::new("/x/flux-ce")).unwrap(),
             PathBuf::from("../../flux-ce")
         );
         assert_eq!(

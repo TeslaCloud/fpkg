@@ -74,7 +74,7 @@ web.get("/", (c) =>
     const docs = trimSlash(c.env.DOCS_URL);
     const hero = html`<section class="hero"><div class="wrap">
       <h1>Packages for Flux</h1>
-      <p>The registry of Flux packages: find one, add it to your schema with <code>fpkg add</code>, and publish your own.</p>
+      <p>The registry of Flux packages: find one, add it to your project with <code>fpkg add</code>, and publish your own.</p>
       <form class="search" method="get" action="/search"><input type="search" name="q" placeholder="Search packages" aria-label="Search packages"><button class="btn" type="submit">Search</button></form>
       <div class="stats"><div><b>${fp.packages}</b><span>packages</span></div><div><b>${fp.versions}</b><span>versions</span></div><div><b>${compact(fp.downloads)}</b><span>downloads</span></div></div>
     </div></section>`;
@@ -85,7 +85,7 @@ web.get("/", (c) =>
     </div>
     <div class="section-head"><h2>Getting started</h2><a href="${docs}/">Package documentation</a></div>
     <div class="grid cols-3">
-      <div class="card"><div class="card-body"><h3>1. Add a package</h3><p class="muted small">From your schema, with the newest version that fits:</p><pre><code>fpkg add cable</code></pre></div></div>
+      <div class="card"><div class="card-body"><h3>1. Add a package</h3><p class="muted small">From your project, with the newest version that fits:</p><pre><code>fpkg add cable</code></pre></div></div>
       <div class="card"><div class="card-body"><h3>2. Pin it</h3><p class="muted small"><code>fpkg add</code> writes the dependency to your <code>packagespec.lua</code>:</p><pre><code>s.depends('cable', '~> 1.0')</code></pre></div></div>
       <div class="card"><div class="card-body"><h3>3. Publish yours</h3><p class="muted small">Log in with GitHub, create a token, then from your package:</p><pre><code>fpkg login
 fpkg publish</code></pre></div></div>

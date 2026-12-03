@@ -5,17 +5,17 @@ of every project that depends on `{{id}}`, with `{{global}}` as the global of th
 
 ## Development
 
-To work on the package from a schema, link this checkout into the schema, declare the
-dependency and install:
+To work on the package from a gamemode project, link this checkout into the project, declare
+the dependency and install:
 
 ```sh
-cd <path to the schema>
+cd <path to the project>
 fpkg link <path to this checkout>
 fpkg add {{id}}
 ```
 
-`fpkg add` writes `s.depends('{{id}}', ...)` into the schema's `packagespec.lua`, locks and
-installs. Changes to this checkout are then live in the schema.
+`fpkg add` writes `s.depends('{{id}}', ...)` into the project's `packagespec.lua`, locks and
+installs. Changes to this checkout are then live in the project.
 
 Validate the specification and see what a release contains:
 

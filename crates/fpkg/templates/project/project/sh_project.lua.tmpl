@@ -1,0 +1,8 @@
+--- Entry point of the {{title}} project, run on both realms. It is included before the folders in
+-- `project/`, so `factions`, `languages`, `themes` and the others load after it, sets the default
+-- theme and includes the hook files.
+
+PROJECT.default_theme = '{{id}}'
+
+require_relative 'cl_hooks'
+require_relative 'sv_hooks'

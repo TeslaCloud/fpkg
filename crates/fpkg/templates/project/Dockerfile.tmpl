@@ -1,4 +1,4 @@
-# Image of the {{title}} schema: a dedicated server with the binary modules, the
+# Image of the {{title}} project: a dedicated server with the binary modules, the
 # Lua library of Flux and this checkout as its only gamemode, with the packages
 # and the content that "fpkg install" put into the checkout. Run "fpkg install"
 # before building, since the image copies packages/ and content/ from it.
@@ -56,7 +56,7 @@ RUN mkdir -p garrysmod/lua/_flux garrysmod/settings/flux \
 # a folder of its own, which docker-compose.yml keeps in a volume.
 RUN ln -s /home/steam/sqlite/sv.db garrysmod/sv.db
 
-# The schema is the only gamemode, with its installed packages and content.
+# The project is the only gamemode, with its installed packages and content.
 COPY --chown=steam:steam . garrysmod/gamemodes/{{id}}
 
 EXPOSE 27015/udp 27015/tcp

@@ -43,8 +43,8 @@ fn every_list(v: &Vars) -> Vec<(String, Vec<(String, String)>)> {
     for minimal in [false, true] {
         for docker in [false, true] {
             out.push((
-                format!("schema minimal={minimal} docker={docker}"),
-                schema_files(v, minimal, docker),
+                format!("project minimal={minimal} docker={docker}"),
+                gamemode_project_files(v, minimal, docker),
             ));
         }
         out.push((
@@ -68,7 +68,7 @@ fn every_list(v: &Vars) -> Vec<(String, Vec<(String, String)>)> {
 fn file_lists() {
     let v = vars("demo", "Demo");
     assert_eq!(
-        paths(&schema_files(&v, false, false)),
+        paths(&gamemode_project_files(&v, false, false)),
         vec![
             "demo.txt",
             "packagespec.lua",
@@ -79,18 +79,18 @@ fn file_lists() {
             "config/.gitkeep",
             ".proofreader.yml",
             "README.md",
-            "schema/sh_schema.lua",
-            "schema/cl_hooks.lua",
-            "schema/sv_hooks.lua",
-            "schema/factions/sh_citizen.lua",
-            "schema/languages/en.yml",
-            "schema/themes/cl_demo.lua",
+            "project/sh_project.lua",
+            "project/cl_hooks.lua",
+            "project/sv_hooks.lua",
+            "project/factions/sh_citizen.lua",
+            "project/languages/en.yml",
+            "project/themes/cl_demo.lua",
         ]
     );
-    let with_docker = schema_files(&v, false, true);
+    let with_docker = gamemode_project_files(&v, false, true);
     assert_eq!(
         paths(&with_docker)[..15],
-        paths(&schema_files(&v, false, false))[..]
+        paths(&gamemode_project_files(&v, false, false))[..]
     );
     assert_eq!(
         paths(&with_docker)[15..],
@@ -98,13 +98,13 @@ fn file_lists() {
     );
     for docker in [false, true] {
         assert_eq!(
-            paths(&schema_files(&v, true, docker)),
+            paths(&gamemode_project_files(&v, true, docker)),
             vec![
                 "demo.txt",
                 "packagespec.lua",
                 "gamemode/init.lua",
                 "gamemode/cl_init.lua",
-                "schema/sh_schema.lua"
+                "project/sh_project.lua"
             ]
         );
     }
@@ -225,12 +225,13 @@ fn names() {
         file(&addon_files(&v, true), "lua/autorun/my_cool_plugin.lua")
             .contains("MyCoolPlugin = MyCoolPlugin or {}\n")
     );
-    let schema = schema_files(&v, false, true);
+    let project = gamemode_project_files(&v, false, true);
     assert!(
-        file(&schema, "schema/sh_schema.lua").contains("SCHEMA.default_theme = 'my_cool_plugin'\n")
+        file(&project, "project/sh_project.lua")
+            .contains("PROJECT.default_theme = 'my_cool_plugin'\n")
     );
     assert!(
-        file(&schema, "schema/themes/cl_my_cool_plugin.lua")
+        file(&project, "project/themes/cl_my_cool_plugin.lua")
             .contains("THEME.id      = 'my_cool_plugin'\n")
     );
 }
@@ -246,24 +247,28 @@ fn render_is_one_pass() {
 }
 
 #[test]
-fn the_schema_spec_is_the_one_new_wrote() {
-    let files = schema_files(&vars("myschema", "My Schema"), false, false);
+fn the_project_spec_is_the_one_new_wrote() {
+    let files = gamemode_project_files(&vars("myproject", "My Project"), false, false);
     assert_eq!(
         file(&files, "packagespec.lua"),
-        "Package:describe(function(s)\n  s.name        = 'My Schema'\n  s.version     = '0.1.0'\n  s.date        = '2026-11-18'\n  s.summary     = ''\n  s.license     = 'MIT'\n\n  s.depends('flux', '~> 0.9')\n\n  -- Uncomment the dependency of the database driver the server uses, then run `fpkg install`.\n  -- SQLite needs none. MySQL and MariaDB use mysqloo, which is not an fpkg package yet:\n  -- copy its module to garrysmod/lua/bin by hand.\n  -- s.depends 'gmsv_pg'\nend)\n"
+        "Package:describe(function(s)\n  s.name        = 'My Project'\n  s.version     = '0.1.0'\n  s.date        = '2026-11-18'\n  s.summary     = ''\n  s.license     = 'MIT'\n\n  s.depends('flux', '~> 0.9')\n\n  -- Uncomment the dependency of the database driver the server uses, then run `fpkg install`.\n  -- SQLite needs none. MySQL and MariaDB use mysqloo, which is not an fpkg package yet:\n  -- copy its module to garrysmod/lua/bin by hand.\n  -- s.depends 'gmsv_pg'\nend)\n"
     );
     assert_eq!(
-        file(&files, "myschema.txt"),
-        "\"myschema\"\n{\n  \"title\"         \"My Schema\"\n  \"base\"          \"sandbox\"\n  \"author\"        \"Jane Doe\"\n  \"description\"   \"\"\n  \"version\"       \"0.1.0\"\n  \"menusystem\"    \"1\"\n}\n"
+        file(&files, "myproject.txt"),
+        "\"myproject\"\n{\n  \"title\"         \"My Project\"\n  \"base\"          \"sandbox\"\n  \"author\"        \"Jane Doe\"\n  \"description\"   \"\"\n  \"version\"       \"0.1.0\"\n  \"menusystem\"    \"1\"\n}\n"
     );
-    let yml = file(&files, "myschema.yml");
+    let yml = file(&files, "myproject.yml");
     assert_eq!(
         yml,
-        SCHEMA.iter().find(|(p, _)| *p == "{{id}}.yml").unwrap().1
+        GAMEMODE_PROJECT
+            .iter()
+            .find(|(p, _)| *p == "{{id}}.yml")
+            .unwrap()
+            .1
     );
     assert!(
         yml.starts_with(
-            "# The plugins of Flux that the schema loads, and the config values it sets.\n"
+            "# The plugins of Flux that the project loads, and the config values it sets.\n"
         ),
         "{yml}"
     );
@@ -284,7 +289,7 @@ fn the_schema_spec_is_the_one_new_wrote() {
     assert_eq!(file(&files, "config/.gitkeep"), "");
     assert_eq!(
         file(
-            &schema_files(&vars("myschema", "My Schema"), true, true),
+            &gamemode_project_files(&vars("myproject", "My Project"), true, true),
             "packagespec.lua"
         ),
         file(&files, "packagespec.lua")
@@ -353,7 +358,7 @@ fn specs_evaluate_to_the_inputs() {
         if spec.contains("s.authors") {
             assert_eq!(m.authors, vec![v.author.clone()], "{what}");
         }
-        if what.starts_with("schema") {
+        if what.starts_with("project") {
             assert_eq!(
                 m.dependencies[0].constraint.to_string(),
                 ">= 0.9.1",
@@ -367,7 +372,11 @@ fn specs_evaluate_to_the_inputs() {
 #[test]
 fn keyvalues_are_valid() {
     let v = tricky("my_cool_thing");
-    let txt = file(&schema_files(&v, false, true), "my_cool_thing.txt").to_string();
+    let txt = file(
+        &gamemode_project_files(&v, false, true),
+        "my_cool_thing.txt",
+    )
+    .to_string();
     for line in txt.lines().filter(|l| l.contains('"')) {
         let quotes = line.matches('"').count();
         assert!(quotes == 2 || quotes == 4, "{line}");
@@ -531,8 +540,8 @@ fn gitignore_of_a_project() {
 #[test]
 fn docker_matrix() {
     let v = vars("my_rp", "My RP");
-    let with = schema_files(&v, false, true);
-    let without = schema_files(&v, false, false);
+    let with = gamemode_project_files(&v, false, true);
+    let without = gamemode_project_files(&v, false, false);
     let readme = file(&with, "README.md");
     let section = render(
         README_DOCKER,
@@ -557,7 +566,7 @@ fn docker_matrix() {
     );
     assert!(!file(&without, "README.md").contains("Docker\n\nYou need Docker"));
     assert!(file(&without, "README.md").contains(
-        "A schema for the Flux framework.\n\n## Running it on a server without Docker\n"
+        "A gamemode project for the Flux framework.\n\n## Running it on a server without Docker\n"
     ));
     assert_eq!(
         file(&with, ".gitignore"),
@@ -590,7 +599,7 @@ fn docker_matrix() {
     assert!(readme.contains("docker build -t my_rp ."), "{readme}");
     for minimal in [false, true] {
         for docker in [false, true] {
-            let files = schema_files(&v, minimal, docker);
+            let files = gamemode_project_files(&v, minimal, docker);
             assert_eq!(
                 paths(&files).contains(&"Dockerfile"),
                 docker && !minimal,
@@ -600,12 +609,12 @@ fn docker_matrix() {
     }
 }
 
-/// The instructions that come before the schema are those of the development
-/// image of Flux, so the two share their layers.
+/// The instructions that come before the copy of the project are those of the
+/// development image of Flux, so the two share their layers.
 #[test]
 fn dockerfile_shares_the_server_layers() {
     let dockerfile = file(
-        &schema_files(&vars("demo", "Demo"), false, true),
+        &gamemode_project_files(&vars("demo", "Demo"), false, true),
         "Dockerfile",
     )
     .to_string();

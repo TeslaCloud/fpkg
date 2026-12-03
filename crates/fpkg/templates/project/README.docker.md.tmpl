@@ -1,6 +1,6 @@
 ## Running it with Docker
 
-You need Docker with Compose. Install the packages of the schema into this checkout, then build
+You need Docker with Compose. Install the packages of the project into this checkout, then build
 and start the server:
 
 ```sh
@@ -76,7 +76,7 @@ https://github.com/TeslaCloud/flux-dependencies.
 
 - `FLUX_MAP` sets the map (`gm_construct`) and `FLUX_PORT` the port on the host (27015), in the
   environment or in an `.env` file next to `docker-compose.yml`.
-- `docker build -t {{id}} .` builds an image of the server with the schema, its packages and
+- `docker build -t {{id}} .` builds an image of the server with the project, its packages and
   its content in it, which runs without the checkout:
   `docker run -it -p 27015:27015/udp -p 27015:27015/tcp {{id}}`. Local config files
   (`*.local.yml`, `*.local.lua`) stay out of the image, and so does a linked package: run

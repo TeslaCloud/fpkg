@@ -129,7 +129,7 @@ fn json(o: &Output) -> serde_json::Value {
 }
 
 #[test]
-fn flux_ce_to_registry_to_schema() {
+fn flux_ce_to_registry_to_project() {
     let env = Env::new();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/flux-ce");
     let flux = env.root.join("flux-ce");
@@ -295,83 +295,83 @@ fn flux_ce_to_registry_to_schema() {
     let o = ok(env.fpkg(&flux, &["--json", "owner", "list", "sfs"]));
     assert_eq!(json(&o).as_array().unwrap().len(), 1);
 
-    // A schema that consumes sfs and cable from the registry.
-    let schema = env.root.join("schema");
-    ok(env.fpkg(&schema, &["init"]));
-    let spec = schema.join("packagespec.lua");
+    // A project that consumes sfs and cable from the registry.
+    let project = env.root.join("project");
+    ok(env.fpkg(&project, &["init"]));
+    let spec = project.join("packagespec.lua");
     let s = read(&spec).replace(
         "end)\n",
         "\n  s.depends('sfs', '~> 7.0')\n  s.depends 'cable'\nend)\n",
     );
     std::fs::write(&spec, s).unwrap();
-    ok(env.fpkg(&schema, &["check"]));
-    code(env.fpkg(&schema, &["install", "--locked"]), 3);
-    let o = ok(env.fpkg(&schema, &["install"]));
+    ok(env.fpkg(&project, &["check"]));
+    code(env.fpkg(&project, &["install", "--locked"]), 3);
+    let o = ok(env.fpkg(&project, &["install"]));
     assert!(
         text(&o).contains("2 added, 0 updated, 0 removed, 0 unchanged"),
         "{}",
         text(&o)
     );
-    let lock = read(&schema.join("fpkg.lock"));
+    let lock = read(&project.join("fpkg.lock"));
     assert_eq!(
         lock.matches("source = \"registry+file://").count(),
         2,
         "{lock}"
     );
     assert_eq!(lock.matches("sha256 = ").count(), 2);
-    assert!(schema.join("packages/sfs/lib/install.lua").is_file());
-    let marker = read(&schema.join("packages/cable/.fpkg.toml"));
+    assert!(project.join("packages/sfs/lib/install.lua").is_file());
+    let marker = read(&project.join("packages/cable/.fpkg.toml"));
     assert!(
         marker.contains("id = \"cable\"")
             && marker.contains("version = \"1.0.0\"")
             && marker.contains("installed_at"),
         "{marker}"
     );
-    ok(env.fpkg(&schema, &["verify"]));
-    let o = ok(env.fpkg(&schema, &["install", "--locked"]));
+    ok(env.fpkg(&project, &["verify"]));
+    let o = ok(env.fpkg(&project, &["install", "--locked"]));
     assert!(
         text(&o).contains("0 added, 0 updated, 0 removed, 2 unchanged"),
         "{}",
         text(&o)
     );
-    let o = ok(env.fpkg(&schema, &["tree"]));
+    let o = ok(env.fpkg(&project, &["tree"]));
     assert!(text(&o).contains("cable 1.0.0 (registry)"), "{}", text(&o));
 
     // A fresh checkout (packages not committed) installs with --locked, and
     // offline from the cache.
-    std::fs::remove_dir_all(schema.join("packages/sfs")).unwrap();
-    std::fs::remove_dir_all(schema.join("packages/cable")).unwrap();
-    let o = ok(env.fpkg(&schema, &["--offline", "install", "--locked"]));
+    std::fs::remove_dir_all(project.join("packages/sfs")).unwrap();
+    std::fs::remove_dir_all(project.join("packages/cable")).unwrap();
+    let o = ok(env.fpkg(&project, &["--offline", "install", "--locked"]));
     assert!(text(&o).contains("2 added"), "{}", text(&o));
-    ok(env.fpkg(&schema, &["verify"]));
+    ok(env.fpkg(&project, &["verify"]));
 
     // Local edits to an installed package fail verify with exit 4.
-    let lib = schema.join("packages/sfs/lib/install.lua");
+    let lib = project.join("packages/sfs/lib/install.lua");
     std::fs::write(&lib, "-- edited\n").unwrap();
-    let o = code(env.fpkg(&schema, &["verify"]), 4);
+    let o = code(env.fpkg(&project, &["verify"]), 4);
     assert!(
         text(&o).contains("sfs was modified after install"),
         "{}",
         text(&o)
     );
     // install notices the edit and reinstalls ("repaired"); the lock is not stale.
-    let o = ok(env.fpkg(&schema, &["install", "--locked"]));
+    let o = ok(env.fpkg(&project, &["install", "--locked"]));
     assert!(
         text(&o).contains("Repairing") && text(&o).contains("1 repaired"),
         "{}",
         text(&o)
     );
-    ok(env.fpkg(&schema, &["verify"]));
+    ok(env.fpkg(&project, &["verify"]));
     // verify sees every file, also those that packing would leave out.
     for extra in [
         "packages/sfs/cache.db",
         "packages/sfs/.DS_Store",
         "packages/sfs/lib/node_modules/x.js",
     ] {
-        let p = schema.join(extra);
+        let p = project.join(extra);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, "extra").unwrap();
-        let o = code(env.fpkg(&schema, &["verify"]), 4);
+        let o = code(env.fpkg(&project, &["verify"]), 4);
         assert!(
             text(&o).contains("sfs was modified after install"),
             "{extra}: {}",
@@ -379,57 +379,57 @@ fn flux_ce_to_registry_to_schema() {
         );
         std::fs::remove_file(&p).unwrap();
     }
-    ok(env.fpkg(&schema, &["verify"]));
+    ok(env.fpkg(&project, &["verify"]));
     // A missing file too.
-    std::fs::remove_file(schema.join("packages/sfs/lib/install.lua")).unwrap();
-    code(env.fpkg(&schema, &["verify"]), 4);
-    ok(env.fpkg(&schema, &["install", "--locked"]));
-    ok(env.fpkg(&schema, &["verify"]));
+    std::fs::remove_file(project.join("packages/sfs/lib/install.lua")).unwrap();
+    code(env.fpkg(&project, &["verify"]), 4);
+    ok(env.fpkg(&project, &["install", "--locked"]));
+    ok(env.fpkg(&project, &["verify"]));
     // check skips installed packages unless --all.
-    let o = ok(env.fpkg(&schema, &["--json", "check"]));
+    let o = ok(env.fpkg(&project, &["--json", "check"]));
     assert_eq!(json(&o).as_array().unwrap().len(), 1, "{}", text(&o));
-    let o = ok(env.fpkg(&schema, &["--json", "check", "--all"]));
+    let o = ok(env.fpkg(&project, &["--json", "check", "--all"]));
     assert_eq!(json(&o).as_array().unwrap().len(), 3, "{}", text(&o));
 
     // An unmarked copy of a locked registry package is a conflict (exit 2);
     // --force replaces it.
-    std::fs::remove_file(schema.join("packages/cable/.fpkg.toml")).unwrap();
-    let o = code(env.fpkg(&schema, &["install"]), 2);
+    std::fs::remove_file(project.join("packages/cable/.fpkg.toml")).unwrap();
+    let o = code(env.fpkg(&project, &["install"]), 2);
     assert!(
         text(&o).contains("packages/cable exists without an .fpkg.toml marker but is locked"),
         "{}",
         text(&o)
     );
-    let o = ok(env.fpkg(&schema, &["install", "--force"]));
+    let o = ok(env.fpkg(&project, &["install", "--force"]));
     assert!(text(&o).contains("1 added"), "{}", text(&o));
-    ok(env.fpkg(&schema, &["verify"]));
+    ok(env.fpkg(&project, &["verify"]));
 
     // A stale lock fails --locked with exit 3.
     let s = read(&spec).replace("s.depends('sfs', '~> 7.0')", "s.depends('sfs', '~> 8.0')");
     std::fs::write(&spec, &s).unwrap();
-    let o = code(env.fpkg(&schema, &["install", "--locked"]), 3);
+    let o = code(env.fpkg(&project, &["install", "--locked"]), 3);
     assert!(text(&o).contains("stale"), "{}", text(&o));
-    let o = code(env.fpkg(&schema, &["install"]), 1);
+    let o = code(env.fpkg(&project, &["install"]), 1);
     assert!(text(&o).contains("sfs ~> 8.0"), "{}", text(&o));
     std::fs::write(&spec, s.replace("'~> 8.0'", "'~> 7.0'")).unwrap();
 
     // add and remove edit the manifest, lock and install.
-    let o = ok(env.fpkg(&schema, &["add", "yaml"]));
+    let o = ok(env.fpkg(&project, &["add", "yaml"]));
     assert!(text(&o).contains("Adding"), "{}", text(&o));
     assert!(
         read(&spec).contains("  s.depends('yaml', '~> 1.2')\n"),
         "{}",
         read(&spec)
     );
-    assert!(schema.join("packages/yaml/.fpkg.toml").is_file());
-    let o = code(env.fpkg(&schema, &["add", "yaml"]), 2);
+    assert!(project.join("packages/yaml/.fpkg.toml").is_file());
+    let o = code(env.fpkg(&project, &["add", "yaml"]), 2);
     assert!(
         text(&o).contains("fpkg add yaml@<constraint>"),
         "{}",
         text(&o)
     );
     // With a constraint, add changes the one the manifest has.
-    let o = ok(env.fpkg(&schema, &["add", "sfs@>= 7.0.9, < 8.0.0"]));
+    let o = ok(env.fpkg(&project, &["add", "sfs@>= 7.0.9, < 8.0.0"]));
     assert!(
         text(&o).contains("Changing sfs ~> 7.0 -> >= 7.0.9, < 8.0.0 in packagespec.lua"),
         "{}",
@@ -440,32 +440,32 @@ fn flux_ce_to_registry_to_schema() {
         "{}",
         read(&spec)
     );
-    ok(env.fpkg(&schema, &["add", "sfs@~> 7.0"]));
-    let o = ok(env.fpkg(&schema, &["add", "sfs@~> 7.0"]));
+    ok(env.fpkg(&project, &["add", "sfs@~> 7.0"]));
+    let o = ok(env.fpkg(&project, &["add", "sfs@~> 7.0"]));
     assert!(
         text(&o).contains("already depends on sfs ~> 7.0"),
         "{}",
         text(&o)
     );
     // A failed resolution leaves the manifest and the lock as they were.
-    let (before_spec, before_lock) = (read(&spec), read(&schema.join("fpkg.lock")));
-    let o = code(env.fpkg(&schema, &["add", "tween@~> 99.0"]), 1);
+    let (before_spec, before_lock) = (read(&spec), read(&project.join("fpkg.lock")));
+    let o = code(env.fpkg(&project, &["add", "tween@~> 99.0"]), 1);
     assert!(text(&o).contains("tween"), "{}", text(&o));
-    let o = code(env.fpkg(&schema, &["add", "no_such_package@1.0.0"]), 1);
+    let o = code(env.fpkg(&project, &["add", "no_such_package@1.0.0"]), 1);
     assert!(text(&o).contains("no_such_package"), "{}", text(&o));
     assert_eq!(read(&spec), before_spec);
-    assert_eq!(read(&schema.join("fpkg.lock")), before_lock);
-    ok(env.fpkg(&schema, &["remove", "yaml"]));
+    assert_eq!(read(&project.join("fpkg.lock")), before_lock);
+    ok(env.fpkg(&project, &["remove", "yaml"]));
     assert!(!read(&spec).contains("yaml"));
-    assert!(!schema.join("packages/yaml").exists(), "remove uninstalls");
-    ok(env.fpkg(&schema, &["verify"]));
+    assert!(!project.join("packages/yaml").exists(), "remove uninstalls");
+    ok(env.fpkg(&project, &["verify"]));
     // A manifest fpkg cannot edit safely: exit 2 with the line to add.
     let guarded = read(&spec).replace(
         "  s.depends 'cable'\n",
         "  if IS_DEVELOPMENT then\n    s.depends 'cable'\n  end\n",
     );
     std::fs::write(&spec, &guarded).unwrap();
-    let o = code(env.fpkg(&schema, &["add", "tween"]), 2);
+    let o = code(env.fpkg(&project, &["add", "tween"]), 2);
     assert!(
         text(&o).contains("s.depends('tween', '~> 2.1')"),
         "{}",
@@ -485,34 +485,34 @@ fn flux_ce_to_registry_to_schema() {
     let plain = read(&spec);
     let commented = plain.replace("end)\n", "  --[[\n  -- s.depends 'tween'\n  ]]\nend)\n");
     std::fs::write(&spec, &commented).unwrap();
-    let before_lock = read(&schema.join("fpkg.lock"));
-    let o = code(env.fpkg(&schema, &["add", "tween"]), 2);
+    let before_lock = read(&project.join("fpkg.lock"));
+    let o = code(env.fpkg(&project, &["add", "tween"]), 2);
     assert!(
         text(&o).contains("does not depend on tween ~> 2.1 when it is evaluated"),
         "{}",
         text(&o)
     );
     assert_eq!(read(&spec), commented);
-    assert_eq!(read(&schema.join("fpkg.lock")), before_lock);
+    assert_eq!(read(&project.join("fpkg.lock")), before_lock);
     std::fs::write(&spec, &plain).unwrap();
 
     // Yank: the lock keeps working; new resolutions skip the version.
     ok(env.fpkg(&flux, &["yank", "sfs@7.0.9"]));
-    ok(env.fpkg(&schema, &["install", "--locked"]));
-    ok(env.fpkg(&schema, &["verify"]));
-    std::fs::remove_file(schema.join("fpkg.lock")).unwrap();
-    code(env.fpkg(&schema, &["install"]), 1);
+    ok(env.fpkg(&project, &["install", "--locked"]));
+    ok(env.fpkg(&project, &["verify"]));
+    std::fs::remove_file(project.join("fpkg.lock")).unwrap();
+    code(env.fpkg(&project, &["install"]), 1);
     ok(env.fpkg(&flux, &["yank", "sfs@7.0.9", "--undo"]));
-    let o = ok(env.fpkg(&schema, &["update"]));
+    let o = ok(env.fpkg(&project, &["update"]));
     assert!(text(&o).contains("next: fpkg install"), "{}", text(&o));
-    let o = ok(env.fpkg(&schema, &["update"]));
+    let o = ok(env.fpkg(&project, &["update"]));
     assert!(text(&o).contains("fpkg.lock is up to date"), "{}", text(&o));
-    ok(env.fpkg(&schema, &["install", "--locked"]));
+    ok(env.fpkg(&project, &["install", "--locked"]));
 
     // Mirror the lock's packages and install from the mirror.
     let mirror = env.root.join("mirror");
     ok(env.fpkg(
-        &schema,
+        &project,
         &["mirror", &env.registry_url(), mirror.to_str().unwrap()],
     ));
     assert!(
@@ -520,15 +520,18 @@ fn flux_ce_to_registry_to_schema() {
             .join("packages/sfs/versions/7.0.9/archive.zip")
             .is_file()
     );
-    std::fs::remove_dir_all(schema.join("packages/sfs")).unwrap();
+    std::fs::remove_dir_all(project.join("packages/sfs")).unwrap();
     let mirror_url = format!("file://{}/", mirror.display());
-    ok(env.fpkg(&schema, &["--registry", &mirror_url, "install", "--locked"]));
-    ok(env.fpkg(&schema, &["verify"]));
+    ok(env.fpkg(
+        &project,
+        &["--registry", &mirror_url, "install", "--locked"],
+    ));
+    ok(env.fpkg(&project, &["verify"]));
     // A file:// mirror is no network: --offline uses it with an empty cache.
-    std::fs::remove_dir_all(schema.join("packages/sfs")).unwrap();
+    std::fs::remove_dir_all(project.join("packages/sfs")).unwrap();
     std::fs::remove_dir_all(env.root.join("cache")).unwrap();
     ok(env.fpkg(
-        &schema,
+        &project,
         &[
             "--offline",
             "--registry",
@@ -537,12 +540,12 @@ fn flux_ce_to_registry_to_schema() {
             "--locked",
         ],
     ));
-    ok(env.fpkg(&schema, &["verify"]));
+    ok(env.fpkg(&project, &["verify"]));
 
     // A linked checkout takes the place of what it nests, and the summary
     // counts the local packages too.
-    ok(env.fpkg(&schema, &["link", flux.to_str().unwrap()]));
-    let o = ok(env.fpkg(&schema, &["install"]));
+    ok(env.fpkg(&project, &["link", flux.to_str().unwrap()]));
+    let o = ok(env.fpkg(&project, &["install"]));
     assert!(
         text(&o).contains("Removing cable 1.0.0 (replaced by packages/flux/packages/cable)")
             && text(&o).contains("2 removed, 0 unchanged, 16 local"),
@@ -551,13 +554,13 @@ fn flux_ce_to_registry_to_schema() {
     );
 
     // docs and cache.
-    let o = ok(env.fpkg(&schema, &["--json", "cache", "dir"]));
+    let o = ok(env.fpkg(&project, &["--json", "cache", "dir"]));
     assert_eq!(
         json(&o)["dir"],
         env.root.join("cache").display().to_string()
     );
-    code(env.fpkg(&schema, &["--json", "docs", "sfs"]), 1);
-    ok(env.fpkg(&schema, &["cache", "clean"]));
+    code(env.fpkg(&project, &["--json", "docs", "sfs"]), 1);
+    ok(env.fpkg(&project, &["cache", "clean"]));
     assert!(!env.root.join("cache").exists());
 }
 
@@ -630,15 +633,15 @@ fn cli_over_http() {
     let o = ok(run(&flux, &["--json", "owner", "list", "sfs"], None));
     assert_eq!(json(&o), serde_json::json!(["luna"]));
 
-    // A schema installs over HTTP.
-    let schema = env.root.join("schema");
-    std::fs::create_dir_all(schema.join("packages")).unwrap();
-    std::fs::write(schema.join("packagespec.lua"), "Package:describe(function(s)\n  s.name = 'Schema'\n  s.version = '0.1.0'\n  s.depends 'cable'\nend)\n").unwrap();
-    let o = ok(run(&schema, &["install"], None));
+    // A project installs over HTTP.
+    let project = env.root.join("project");
+    std::fs::create_dir_all(project.join("packages")).unwrap();
+    std::fs::write(project.join("packagespec.lua"), "Package:describe(function(s)\n  s.name = 'Project'\n  s.version = '0.1.0'\n  s.depends 'cable'\nend)\n").unwrap();
+    let o = ok(run(&project, &["install"], None));
     assert!(text(&o).contains("2 added"), "{}", text(&o));
-    assert!(read(&schema.join("fpkg.lock")).contains(&format!("source = \"registry+{url}\"")));
-    ok(run(&schema, &["verify"], None));
-    ok(run(&schema, &["--json", "info", "sfs@7.0.9"], None));
+    assert!(read(&project.join("fpkg.lock")).contains(&format!("source = \"registry+{url}\"")));
+    ok(run(&project, &["verify"], None));
+    ok(run(&project, &["--json", "info", "sfs@7.0.9"], None));
 
     // Yank needs the token too; logout removes it, FPKG_TOKEN still works.
     ok(run(&flux, &["yank", "cable@1.0.0"], None));
@@ -723,29 +726,29 @@ fn linked_flux_ce_in_a_gamemode_project() {
     // No registry is reachable: everything below resolves from the workspace.
     let offline = [("FPKG_REGISTRY", "http://127.0.0.1:1/")];
 
-    // fpkg new schema scaffolds the schema.
+    // fpkg new project scaffolds a gamemode project.
     let o = ok(env.run_in(
         &env.root,
-        &["new", "schema", "myschema", "--title", "My Schema"],
+        &["new", "project", "myproject", "--title", "My Project"],
         &AUTHOR,
         None,
     ));
     assert!(
-        text(&o).contains("cd myschema")
+        text(&o).contains("cd myproject")
             && text(&o).contains("fpkg install")
             && text(&o).contains("fpkg link"),
         "{}",
         text(&o)
     );
-    let schema = env.root.join("myschema");
+    let project = env.root.join("myproject");
     assert_eq!(
-        read(&schema.join("myschema.txt")),
-        "\"myschema\"\n{\n  \"title\"         \"My Schema\"\n  \"base\"          \"sandbox\"\n  \"author\"        \"Test Author\"\n  \"description\"   \"\"\n  \"version\"       \"0.1.0\"\n  \"menusystem\"    \"1\"\n}\n"
+        read(&project.join("myproject.txt")),
+        "\"myproject\"\n{\n  \"title\"         \"My Project\"\n  \"base\"          \"sandbox\"\n  \"author\"        \"Test Author\"\n  \"description\"   \"\"\n  \"version\"       \"0.1.0\"\n  \"menusystem\"    \"1\"\n}\n"
     );
-    let spec = read(&schema.join("packagespec.lua"));
-    assert!(spec.starts_with("Package:describe(function(s)\n  s.name        = 'My Schema'\n  s.version     = '0.1.0'\n  s.date        = '"), "{spec}");
+    let spec = read(&project.join("packagespec.lua"));
+    assert!(spec.starts_with("Package:describe(function(s)\n  s.name        = 'My Project'\n  s.version     = '0.1.0'\n  s.date        = '"), "{spec}");
     assert!(spec.contains("  s.license     = 'MIT'\n\n  s.depends('flux', '~> 0.9')\n\n  -- Uncomment the dependency of the database driver the server uses, then run `fpkg install`.\n  -- SQLite needs none. MySQL and MariaDB use mysqloo, which is not an fpkg package yet:\n  -- copy its module to garrysmod/lua/bin by hand.\n  -- s.depends 'gmsv_pg'\nend)\n"), "{spec}");
-    let init = read(&schema.join("gamemode/init.lua"));
+    let init = read(&project.join("gamemode/init.lua"));
     assert!(
         init.starts_with("--- Server entry point of the gamemode.\n")
             && init.contains("\nif !file.Exists(boot_file, 'LUA') then\n")
@@ -754,10 +757,10 @@ fn linked_flux_ce_in_a_gamemode_project() {
         "{init}"
     );
     assert_eq!(
-        read(&schema.join("gamemode/cl_init.lua")),
+        read(&project.join("gamemode/cl_init.lua")),
         "--- Client entry point of the gamemode.\n-- Boots Flux from the `flux` package in the `packages` folder of the gamemode.\n\ninclude(engine.ActiveGamemode()..'/packages/flux/boot.lua')\n"
     );
-    let yml = read(&schema.join("myschema.yml"));
+    let yml = read(&project.join("myproject.yml"));
     assert!(
         yml.contains("\nprofile: roleplay\n")
             && yml.contains("\ndepends_development:\n  - dev_hud\n  - profiler\n"),
@@ -768,26 +771,30 @@ fn linked_flux_ce_in_a_gamemode_project() {
         "{yml}"
     );
     assert!(
-        read(&schema.join("schema/sh_schema.lua")).contains("SCHEMA.default_theme = 'myschema'\n")
+        read(&project.join("project/sh_project.lua"))
+            .contains("PROJECT.default_theme = 'myproject'\n")
     );
     assert!(
-        read(&schema.join("schema/themes/cl_myschema.lua"))
+        read(&project.join("project/themes/cl_myproject.lua"))
             .contains("THEME.author  = 'Test Author'\n")
     );
     assert_eq!(
-        read(&schema.join(".gitignore")),
+        read(&project.join(".gitignore")),
         "/packages/*\n/db/\n/config/*\n!/config/.gitkeep\n*.local.yml\n*.local.lua\n/content/resource/fonts/fa-*.ttf\n/target/\n/.fpkg/garrysmod/\n/docker-compose.override.yml\n"
     );
-    assert_eq!(read(&schema.join("config/.gitkeep")), "");
+    assert_eq!(read(&project.join("config/.gitkeep")), "");
     assert!(
         text(&o).contains("docker compose up") && text(&o).contains("garrysmod/gamemodes/"),
         "{}",
         text(&o)
     );
-    assert!(!schema.join("packages").exists());
-    code(env.fpkg_in(&env.root, &["new", "schema", "myschema"]), 2);
-    code(env.fpkg_in(&env.root, &["new", "schema", "Bad-Name"]), 2);
-    ok(env.fpkg_in(&env.root, &["new", "schema", "other", "--flux", ">= 0.9.1"]));
+    assert!(!project.join("packages").exists());
+    code(env.fpkg_in(&env.root, &["new", "project", "myproject"]), 2);
+    code(env.fpkg_in(&env.root, &["new", "project", "Bad-Name"]), 2);
+    ok(env.fpkg_in(
+        &env.root,
+        &["new", "project", "other", "--flux", ">= 0.9.1"],
+    ));
     assert!(
         read(&env.root.join("other/packagespec.lua")).contains("s.depends('flux', '>= 0.9.1')")
     );
@@ -795,12 +802,12 @@ fn linked_flux_ce_in_a_gamemode_project() {
 
     // A fresh clone (no packages/, no lock) is a gamemode project, and its root
     // is not a package.
-    let o = ok(env.fpkg_in(&schema, &["--json", "check"]));
+    let o = ok(env.fpkg_in(&project, &["--json", "check"]));
     assert_eq!(json(&o).as_array().unwrap().len(), 1, "{}", text(&o));
-    let o = code(env.fpkg_in(&schema, &["pack"]), 2);
+    let o = code(env.fpkg_in(&project, &["pack"]), 2);
     assert!(text(&o).contains("gamemode project"), "{}", text(&o));
     let o = code(
-        env.fpkg_in(&schema, &["publish", "myschema", "--dry-run"]),
+        env.fpkg_in(&project, &["publish", "myproject", "--dry-run"]),
         2,
     );
     assert!(
@@ -810,7 +817,7 @@ fn linked_flux_ce_in_a_gamemode_project() {
     );
 
     // link with a relative path, from the project root.
-    let o = ok(env.fpkg_in(&schema, &["link", "../flux-ce"]));
+    let o = ok(env.fpkg_in(&project, &["link", "../flux-ce"]));
     assert!(
         text(&o).contains("Linked packages/flux -> ../../flux-ce (flux 0.9.0)")
             && text(&o).contains("fpkg install"),
@@ -818,14 +825,14 @@ fn linked_flux_ce_in_a_gamemode_project() {
         text(&o)
     );
     assert_eq!(
-        std::fs::read_link(schema.join("packages/flux")).unwrap(),
+        std::fs::read_link(project.join("packages/flux")).unwrap(),
         PathBuf::from("../../flux-ce")
     );
 
     // install resolves flux and what it nests from the link, offline; a
     // nested package that nothing depends on (llm) is not locked.
-    let o = ok(env.run_in(&schema, &["install"], &offline, None));
-    let lock = read(&schema.join("fpkg.lock"));
+    let o = ok(env.run_in(&project, &["install"], &offline, None));
+    let lock = read(&project.join("fpkg.lock"));
     assert_eq!(lock.matches("[[package]]").count(), 16, "{lock}");
     assert_eq!(lock.matches("source = \"workspace\"").count(), 16, "{lock}");
     assert!(!lock.contains("id = \"llm\""), "{lock}");
@@ -836,47 +843,47 @@ fn linked_flux_ce_in_a_gamemode_project() {
     );
     let font = "content/resource/fonts/fa-solid-900.ttf";
     assert_eq!(
-        std::fs::read(schema.join(font)).unwrap(),
+        std::fs::read(project.join(font)).unwrap(),
         std::fs::read(flux.join("packages/fontawesome").join(font)).unwrap()
     );
-    let state = read(&schema.join("packages/.fpkg-files.toml"));
+    let state = read(&project.join("packages/.fpkg-files.toml"));
     assert!(
         state.contains(&format!(
             "path = \"{font}\"\npackage = \"fontawesome\"\nsha256 = "
         )),
         "{state}"
     );
-    let list = json(&ok(env.fpkg_in(&schema, &["--json", "list"])));
+    let list = json(&ok(env.fpkg_in(&project, &["--json", "list"])));
     assert_eq!(list.as_array().unwrap().len(), 17);
     assert_eq!(find(&list, "flux")["source"], "link");
     assert_eq!(find(&list, "flux")["path"], "packages/flux");
     assert_eq!(find(&list, "cable")["source"], "link (flux)");
     assert_eq!(find(&list, "cable")["path"], "packages/flux/packages/cable");
-    let o = ok(env.fpkg_in(&schema, &["list"]));
+    let o = ok(env.fpkg_in(&project, &["list"]));
     assert!(
         text(&o).contains("cable") && text(&o).contains("link (flux)"),
         "{}",
         text(&o)
     );
-    ok(env.run_in(&schema, &["verify"], &offline, None));
-    let o = ok(env.fpkg_in(&schema, &["check"]));
+    ok(env.run_in(&project, &["verify"], &offline, None));
+    let o = ok(env.fpkg_in(&project, &["check"]));
     assert!(
         text(&o).contains("18 checked, 0 with errors"),
         "{}",
         text(&o)
     );
-    let o = ok(env.run_in(&schema, &["--json", "info", "cable"], &offline, None));
+    let o = ok(env.run_in(&project, &["--json", "info", "cable"], &offline, None));
     assert_eq!(json(&o)["source"], "link (flux)");
-    let o = ok(env.run_in(&schema, &["tree"], &offline, None));
+    let o = ok(env.run_in(&project, &["tree"], &offline, None));
     assert!(
-        text(&o).contains("myschema 0.1.0") && text(&o).contains("flux 0.9.0"),
+        text(&o).contains("myproject 0.1.0") && text(&o).contains("flux 0.9.0"),
         "{}",
         text(&o)
     );
     // A linked package and what it nests are packed in their own project.
-    let o = code(env.fpkg_in(&schema, &["pack", "flux"]), 2);
+    let o = code(env.fpkg_in(&project, &["pack", "flux"]), 2);
     assert!(text(&o).contains("is a link to"), "{}", text(&o));
-    let o = code(env.fpkg_in(&schema, &["pack", "cable"]), 2);
+    let o = code(env.fpkg_in(&project, &["pack", "cable"]), 2);
     assert!(text(&o).contains("nested in packages/flux"), "{}", text(&o));
 
     // A lock that has flux from a registry is stale, not a conflict.
@@ -885,21 +892,21 @@ fn linked_flux_ce_in_a_gamemode_project() {
         &format!("id = \"flux\"\nversion = \"0.9.0\"\nsource = \"registry+https://fluxpkg.dev/\"\nsha256 = \"{}\"\n", "0".repeat(64)),
     );
     assert_ne!(stale, lock);
-    std::fs::write(schema.join("fpkg.lock"), &stale).unwrap();
+    std::fs::write(project.join("fpkg.lock"), &stale).unwrap();
     let o = code(
-        env.run_in(&schema, &["install", "--locked"], &offline, None),
+        env.run_in(&project, &["install", "--locked"], &offline, None),
         3,
     );
     assert!(text(&o).contains("flux is now workspace"), "{}", text(&o));
-    ok(env.run_in(&schema, &["install"], &offline, None));
-    assert_eq!(read(&schema.join("fpkg.lock")), lock);
+    ok(env.run_in(&project, &["install"], &offline, None));
+    assert_eq!(read(&project.join("fpkg.lock")), lock);
 
     // What link refuses.
-    let o = ok(env.fpkg_in(&schema, &["link", "../flux-ce"]));
+    let o = ok(env.fpkg_in(&project, &["link", "../flux-ce"]));
     assert!(text(&o).contains("already links"), "{}", text(&o));
     let o = code(
         env.fpkg_in(
-            &schema,
+            &project,
             &["link", "../flux-ce/packages/tween", "--as", "flux"],
         ),
         2,
@@ -909,7 +916,7 @@ fn linked_flux_ce_in_a_gamemode_project() {
     #[cfg(unix)]
     {
         ok(env.fpkg_in(
-            &schema,
+            &project,
             &[
                 "link",
                 "--force",
@@ -919,27 +926,30 @@ fn linked_flux_ce_in_a_gamemode_project() {
             ],
         ));
         assert_eq!(
-            std::fs::read_link(schema.join("packages/flux")).unwrap(),
+            std::fs::read_link(project.join("packages/flux")).unwrap(),
             Path::new("../../flux-ce/packages/tween")
         );
-        ok(env.fpkg_in(&schema, &["link", "--force", "../flux-ce"]));
+        ok(env.fpkg_in(&project, &["link", "--force", "../flux-ce"]));
         assert_eq!(
-            std::fs::read_link(schema.join("packages/flux")).unwrap(),
+            std::fs::read_link(project.join("packages/flux")).unwrap(),
             Path::new("../../flux-ce")
         );
-        let hidden: Vec<_> = std::fs::read_dir(schema.join("packages"))
+        let hidden: Vec<_> = std::fs::read_dir(project.join("packages"))
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.starts_with(".fpkg-tmp"))
             .collect();
         assert!(hidden.is_empty(), "{hidden:?}");
     }
-    copy_dir(&flux.join("packages/cable"), &schema.join("packages/cable"));
+    copy_dir(
+        &flux.join("packages/cable"),
+        &project.join("packages/cable"),
+    );
     for args in [
         &["link", "../flux-ce/packages/cable"][..],
         &["link", "--force", "../flux-ce/packages/cable"][..],
     ] {
-        let o = code(env.fpkg_in(&schema, args), 2);
+        let o = code(env.fpkg_in(&project, args), 2);
         assert!(
             text(&o).contains("workspace package directory, not a link"),
             "{}",
@@ -947,39 +957,39 @@ fn linked_flux_ce_in_a_gamemode_project() {
         );
     }
     assert!(
-        schema.join("packages/cable/packagespec.lua").is_file(),
+        project.join("packages/cable/packagespec.lua").is_file(),
         "never deleted"
     );
-    code(env.fpkg_in(&schema, &["link", "../nowhere"]), 2);
-    code(env.fpkg_in(&schema, &["link", "../flux-ce/lib"]), 2);
+    code(env.fpkg_in(&project, &["link", "../nowhere"]), 2);
+    code(env.fpkg_in(&project, &["link", "../flux-ce/lib"]), 2);
     // A top-level copy shadows the nested package.
-    let o = ok(env.fpkg_in(&schema, &["check"]));
+    let o = ok(env.fpkg_in(&project, &["check"]));
     assert!(
         text(&o).contains("packages/flux/packages/cable is hidden by packages/cable"),
         "{}",
         text(&o)
     );
-    let list = json(&ok(env.fpkg_in(&schema, &["--json", "list"])));
+    let list = json(&ok(env.fpkg_in(&project, &["--json", "list"])));
     assert_eq!(find(&list, "cable")["source"], "workspace");
     assert_eq!(find(&list, "cable")["path"], "packages/cable");
-    std::fs::remove_dir_all(schema.join("packages/cable")).unwrap();
+    std::fs::remove_dir_all(project.join("packages/cable")).unwrap();
 
     // A standalone package with binary modules, linked by an absolute path.
     let natives = env.root.join("gmsv_demo-src");
     binary_package(&natives);
-    let o = ok(env.fpkg_in(&schema, &["link", natives.to_str().unwrap()]));
+    let o = ok(env.fpkg_in(&project, &["link", natives.to_str().unwrap()]));
     assert!(
         text(&o).contains("Linked packages/gmsv_demo"),
         "{}",
         text(&o)
     );
     assert_eq!(
-        std::fs::read_link(schema.join("packages/gmsv_demo")).unwrap(),
+        std::fs::read_link(project.join("packages/gmsv_demo")).unwrap(),
         natives
     );
     // add puts the dependency after flux and keeps the commented template line.
-    let o = ok(env.run_in(&schema, &["add", "gmsv_demo"], &offline, None));
-    let spec = read(&schema.join("packagespec.lua"));
+    let o = ok(env.run_in(&project, &["add", "gmsv_demo"], &offline, None));
+    let spec = read(&project.join("packagespec.lua"));
     assert!(
         spec.contains(
             "  s.depends('flux', '~> 0.9')\n  s.depends('gmsv_demo', '~> 1.0')\n\n  -- Uncomment"
@@ -995,9 +1005,9 @@ fn linked_flux_ce_in_a_gamemode_project() {
         "{}",
         text(&o)
     );
-    assert!(schema.join("content/materials/demo/x.vmt").is_file());
+    assert!(project.join("content/materials/demo/x.vmt").is_file());
     let r = json(&ok(env.run_in(
-        &schema,
+        &project,
         &["--json", "install"],
         &offline,
         None,
@@ -1018,7 +1028,7 @@ fn linked_flux_ce_in_a_gamemode_project() {
     std::fs::create_dir_all(server.join("garrysmod")).unwrap();
     let server_arg = server.join("garrysmod");
     let o = ok(env.run_in(
-        &schema,
+        &project,
         &["--server", server_arg.to_str().unwrap(), "install"],
         &offline,
         None,
@@ -1034,42 +1044,42 @@ fn linked_flux_ce_in_a_gamemode_project() {
     );
     assert!(!server.join("garrysmod/lua/bin/LICENSES.txt").exists());
     assert!(
-        read(&schema.join("packages/.fpkg-files.toml"))
+        read(&project.join("packages/.fpkg-files.toml"))
             .contains("path = \"bin/gmsv_demo_linux64.dll\"\npackage = \"gmsv_demo\"")
     );
-    let o = ok(env.run_in(&schema, &["verify"], &offline, None));
+    let o = ok(env.run_in(&project, &["verify"], &offline, None));
     assert!(
         text(&o).contains("2 recorded binary modules not checked"),
         "{}",
         text(&o)
     );
     ok(env.run_in(
-        &schema,
+        &project,
         &["--server", server.to_str().unwrap(), "verify"],
         &offline,
         None,
     ));
 
     // fpkg link lists the links; unlink removes only links.
-    let links = json(&ok(env.fpkg_in(&schema, &["--json", "link"])));
+    let links = json(&ok(env.fpkg_in(&project, &["--json", "link"])));
     assert_eq!(find(&links, "flux")["target"], "../../flux-ce");
     assert_eq!(find(&links, "flux")["version"], "0.9.0");
     assert_eq!(
         find(&links, "gmsv_demo")["target"],
         natives.to_str().unwrap()
     );
-    let o = ok(env.fpkg_in(&schema, &["link"]));
+    let o = ok(env.fpkg_in(&project, &["link"]));
     assert!(
         text(&o).contains("../../flux-ce") && text(&o).contains("1.0.0"),
         "{}",
         text(&o)
     );
-    code(env.fpkg_in(&schema, &["unlink", "cable"]), 2);
+    code(env.fpkg_in(&project, &["unlink", "cable"]), 2);
     ok(env.fpkg_in(
-        &schema,
+        &project,
         &["link", "../flux-ce/packages/tween", "--as", "spare"],
     ));
-    let o = ok(env.fpkg_in(&schema, &["unlink", "spare"]));
+    let o = ok(env.fpkg_in(&project, &["unlink", "spare"]));
     assert!(
         text(&o).contains("nothing depends on spare, so it leaves fpkg.lock"),
         "{}",
@@ -1080,25 +1090,25 @@ fn linked_flux_ce_in_a_gamemode_project() {
     {
         std::os::unix::fs::symlink(&flux, env.root.join("mylink")).unwrap();
         for arg in ["../mylink", "../../mylink"] {
-            let o = code(env.fpkg_in(&schema, &["unlink", arg]), 2);
+            let o = code(env.fpkg_in(&project, &["unlink", arg]), 2);
             assert!(text(&o).contains("invalid package id"), "{}", text(&o));
         }
         assert!(std::fs::symlink_metadata(env.root.join("mylink")).is_ok());
     }
-    let o = ok(env.fpkg_in(&schema, &["unlink", "flux"]));
+    let o = ok(env.fpkg_in(&project, &["unlink", "flux"]));
     assert!(
         text(&o).contains("fpkg install, which fetches the registry version"),
         "{}",
         text(&o)
     );
-    assert!(!schema.join("packages/flux").exists());
+    assert!(!project.join("packages/flux").exists());
     assert!(
         flux.join("packages/cable/packagespec.lua").is_file(),
         "the checkout is untouched"
     );
     // A lock written with the link says what to do once the link is gone.
     let o = code(
-        env.run_in(&schema, &["install", "--locked"], &offline, None),
+        env.run_in(&project, &["install", "--locked"], &offline, None),
         3,
     );
     assert!(
@@ -1110,7 +1120,7 @@ fn linked_flux_ce_in_a_gamemode_project() {
         text(&o)
     );
     // Without the link, flux has to come from the registry, which is not there.
-    code(env.run_in(&schema, &["install"], &offline, None), 1);
+    code(env.run_in(&project, &["install"], &offline, None), 1);
 }
 
 #[test]
@@ -1183,13 +1193,13 @@ fn server_owner_flow() {
 
     // The server: only the gamemode's txt, spec and entry points.
     let server = env.root.join("server");
-    let gm = server.join("garrysmod/gamemodes/myschema");
+    let gm = server.join("garrysmod/gamemodes/myproject");
     let lua_bin = server.join("garrysmod/lua/bin");
     write(
-        &gm.join("myschema.txt"),
-        "\"myschema\"\n{\n  \"title\" \"My Schema\"\n  \"base\" \"sandbox\"\n}\n",
+        &gm.join("myproject.txt"),
+        "\"myproject\"\n{\n  \"title\" \"My Project\"\n  \"base\" \"sandbox\"\n}\n",
     );
-    let spec = "Package:describe(function(s)\n  s.name        = 'My Schema'\n  s.version     = '0.1.0'\n  s.license     = 'MIT'\n\n  s.depends('flux', '~> 0.9')\n  s.depends 'gmsv_demo'\nend)\n";
+    let spec = "Package:describe(function(s)\n  s.name        = 'My Project'\n  s.version     = '0.1.0'\n  s.license     = 'MIT'\n\n  s.depends('flux', '~> 0.9')\n  s.depends 'gmsv_demo'\nend)\n";
     write(&gm.join("packagespec.lua"), spec);
     write(
         &gm.join("gamemode/init.lua"),
@@ -1206,7 +1216,7 @@ fn server_owner_flow() {
     write(&gm.join(brands), "mine");
     let o = code(env.fpkg_in(&server, &["install"]), 2);
     assert!(
-        text(&o).contains("==> myschema (garrysmod/gamemodes/myschema)")
+        text(&o).contains("==> myproject (garrysmod/gamemodes/myproject)")
             && text(&o).contains(brands)
             && text(&o).contains("--force"),
         "{}",
@@ -1265,7 +1275,7 @@ fn server_owner_flow() {
     );
     // The installed flux was evaluated where it lives.
     let o = ok(env.fpkg(&gm, &["--json", "info", "sfs"]));
-    assert_eq!(json(&o)["client_env"][0][1], "myschema/packages/sfs/");
+    assert_eq!(json(&o)["client_env"][0][1], "myproject/packages/sfs/");
 
     // From anywhere in the server folder: nothing to do.
     let o = ok(env.fpkg_in(&server.join("garrysmod/addons"), &["install"]));
@@ -1277,7 +1287,7 @@ fn server_owner_flow() {
     );
     let v = json(&ok(env.fpkg_in(&server, &["--json", "install"])));
     assert_eq!(v["projects"].as_array().unwrap().len(), 1, "{v}");
-    assert_eq!(v["projects"][0]["id"], "myschema");
+    assert_eq!(v["projects"][0]["id"], "myproject");
     assert_eq!(v["projects"][0]["exit_code"], 0);
     assert_eq!(
         v["projects"][0]["result"]["files_written"],
@@ -1286,7 +1296,7 @@ fn server_owner_flow() {
     let o = ok(env.fpkg_in(&server, &["list"]));
     assert!(
         String::from_utf8_lossy(&o.stdout)
-            .contains("==> myschema (garrysmod/gamemodes/myschema)\nID"),
+            .contains("==> myproject (garrysmod/gamemodes/myproject)\nID"),
         "{}",
         text(&o)
     );
@@ -1331,7 +1341,7 @@ fn server_owner_flow() {
     let o = code(env.fpkg_in(&server, &["install"]), 1);
     assert!(
         text(&o).contains("broken spec")
-            && text(&o).contains("==> myschema")
+            && text(&o).contains("==> myproject")
             && text(&o).contains("17 unchanged"),
         "{}",
         text(&o)
@@ -1424,7 +1434,7 @@ fn server_owner_flow() {
     let o = code(env.fpkg_in(&nowhere, &["install"]), 2);
     assert!(
         text(&o).contains("not inside an fpkg project")
-            && text(&o).contains("fpkg new schema <name>")
+            && text(&o).contains("fpkg new project <name>")
             && text(&o).contains("server folder"),
         "{}",
         text(&o)
@@ -1512,10 +1522,10 @@ fn new_kinds_and_where_they_go() {
     let outside = env.root.join("outside");
     std::fs::create_dir_all(&outside).unwrap();
 
-    // A default and a minimal schema, both a project that fpkg check accepts.
+    // A default and a minimal gamemode project, both of which fpkg check accepts.
     let o = ok(env.run_in(
         &env.root,
-        &["--json", "new", "schema", "app"],
+        &["--json", "new", "project", "app"],
         &AUTHOR,
         None,
     ));
@@ -1523,7 +1533,7 @@ fn new_kinds_and_where_they_go() {
     let v = json(&o);
     assert_eq!(
         (v["kind"].as_str(), v["id"].as_str(), v["title"].as_str()),
-        (Some("schema"), Some("app"), Some("App")),
+        (Some("project"), Some("app"), Some("App")),
         "{v}"
     );
     assert_eq!(v["path"], app.display().to_string());
@@ -1537,8 +1547,8 @@ fn new_kinds_and_where_they_go() {
         assert!(app.join(&f).is_file(), "{f}");
     }
     assert!(
-        app.join("schema/themes/cl_app.lua").is_file()
-            && app.join("schema/languages/en.yml").is_file()
+        app.join("project/themes/cl_app.lua").is_file()
+            && app.join("project/languages/en.yml").is_file()
     );
     let o = ok(env.fpkg_in(&app, &["check"]));
     assert!(
@@ -1546,7 +1556,10 @@ fn new_kinds_and_where_they_go() {
         "{}",
         text(&o)
     );
-    let o = ok(env.fpkg_in(&env.root, &["--json", "new", "schema", "bare", "--minimal"]));
+    let o = ok(env.fpkg_in(
+        &env.root,
+        &["--json", "new", "project", "bare", "--minimal"],
+    ));
     assert_eq!(
         files_of(&o),
         vec![
@@ -1554,7 +1567,7 @@ fn new_kinds_and_where_they_go() {
             "packagespec.lua",
             "gamemode/init.lua",
             "gamemode/cl_init.lua",
-            "schema/sh_schema.lua"
+            "project/sh_project.lua"
         ]
     );
     let bare = env.root.join("bare");
@@ -1570,10 +1583,10 @@ fn new_kinds_and_where_they_go() {
         "{}",
         text(&o)
     );
-    // --skip-docker leaves out the container setup; a minimal schema never has it.
+    // --skip-docker leaves out the container setup; a minimal one never has it.
     let o = ok(env.fpkg_in(
         &env.root,
-        &["--json", "new", "schema", "nodock", "--skip-docker"],
+        &["--json", "new", "project", "nodock", "--skip-docker"],
     ));
     assert_eq!(files_of(&o).len(), 15);
     let nodock = env.root.join("nodock");
@@ -1608,7 +1621,7 @@ fn new_kinds_and_where_they_go() {
         &[
             "--json",
             "new",
-            "schema",
+            "project",
             "bare_nodock",
             "--minimal",
             "--skip-docker",
@@ -1618,7 +1631,7 @@ fn new_kinds_and_where_they_go() {
 
     // A package inside a project goes to its packages/, from any directory of
     // it, and .gitignore lets git track it.
-    let o = ok(env.fpkg_in(&app.join("schema/factions"), &["new", "package", "inner"]));
+    let o = ok(env.fpkg_in(&app.join("project/factions"), &["new", "package", "inner"]));
     assert!(
         text(&o).contains("Created package inner (Inner) in ")
             && text(&o).contains("fpkg add inner"),
@@ -1708,7 +1721,7 @@ fn new_kinds_and_where_they_go() {
 
     // A plugin inside a project goes to its plugins/.
     let o = ok(env.run_in(
-        &app.join("schema"),
+        &app.join("project"),
         &["--json", "new", "plugin", "greeter"],
         &AUTHOR,
         None,
@@ -1738,7 +1751,7 @@ fn new_kinds_and_where_they_go() {
     );
     let o = ok(env.fpkg_in(&app, &["new", "plugin", "greeter_extra"]));
     assert!(
-        text(&o).contains("the schema loads every plugin in"),
+        text(&o).contains("the project loads every plugin in"),
         "{}",
         text(&o)
     );
@@ -1764,7 +1777,7 @@ fn new_kinds_and_where_they_go() {
     let o = ok(env.fpkg_in(&flux, &["new", "plugin", "framework_bit", "--minimal"]));
     assert!(flux.join("plugins/sh_framework_bit.lua").is_file());
     assert!(
-        text(&o).contains("only when a schema depends on it"),
+        text(&o).contains("only when a gamemode project depends on it"),
         "{}",
         text(&o)
     );
@@ -1774,7 +1787,7 @@ fn new_kinds_and_where_they_go() {
     let o = ok(env.fpkg_in(&outside, &["new", "plugin", "loose"]));
     assert!(outside.join("loose/plugin/sh_plugin.lua").is_file());
     assert!(
-        text(&o).contains("plugins/ folder of a schema"),
+        text(&o).contains("plugins/ folder of a gamemode project"),
         "{}",
         text(&o)
     );
@@ -1867,9 +1880,9 @@ fn new_kinds_and_where_they_go() {
         &["new", "package", "Bad-Name"][..],
         &["new", "plugin", "9lives"][..],
         &["new", "addon", "has-dash"][..],
-        &["new", "schema", "x", "--flux", "not a constraint"][..],
+        &["new", "project", "x", "--flux", "not a constraint"][..],
         &["new", "widget", "x"][..],
-        &["new", "schema"][..],
+        &["new", "project"][..],
         &["new", "package", "x", "--title", "two\nlines"][..],
         &["--project", "install"][..],
     ] {
@@ -1886,7 +1899,7 @@ fn new_kinds_and_where_they_go() {
         2,
     );
     assert!(
-        text(&o).contains("--flux is for fpkg new schema"),
+        text(&o).contains("--flux is for fpkg new project"),
         "{}",
         text(&o)
     );
@@ -1895,7 +1908,7 @@ fn new_kinds_and_where_they_go() {
         2,
     );
     assert!(
-        text(&o).contains("--skip-docker is for fpkg new schema"),
+        text(&o).contains("--skip-docker is for fpkg new project"),
         "{}",
         text(&o)
     );
@@ -1915,7 +1928,7 @@ fn new_kinds_and_where_they_go() {
     let o = ok(env.fpkg_in(&outside.join("fresh"), &["check"]));
     assert!(!text(&o).contains("warning"), "{}", text(&o));
     code(env.fpkg_in(&outside.join("fresh"), &["init"]), 2);
-    let o = ok(env.fpkg_in(&app, &["init", "schema"]));
+    let o = ok(env.fpkg_in(&app, &["init", "project"]));
     assert!(
         text(&o).contains("is inside the project app"),
         "{}",
@@ -1926,35 +1939,35 @@ fn new_kinds_and_where_they_go() {
 #[test]
 fn a_path_dependency_is_named_by_a_package_id() {
     let env = Env::new();
-    let schema = env.root.join("schema");
+    let project = env.root.join("project");
     let spec = |dep: &str| {
         format!(
-            "Package:describe(function(s)\n  s.name    = 'Schema'\n  s.version = '0.1.0'\n  s.depends '{dep}'\nend)\n"
+            "Package:describe(function(s)\n  s.name    = 'Project'\n  s.version = '0.1.0'\n  s.depends '{dep}'\nend)\n"
         )
     };
-    write(&schema.join("packagespec.lua"), &spec("../Shared-Lib"));
-    std::fs::create_dir_all(schema.join("packages")).unwrap();
+    write(&project.join("packagespec.lua"), &spec("../Shared-Lib"));
+    std::fs::create_dir_all(project.join("packages")).unwrap();
     let lib = "Package:describe(function(s)\n  s.name    = 'Shared'\n  s.version = '1.0.0'\nend)\n";
     write(&env.root.join("Shared-Lib/packagespec.lua"), lib);
     // No lock is written that the next run could not read back.
-    let o = code(env.fpkg(&schema, &["install"]), 1);
+    let o = code(env.fpkg(&project, &["install"]), 1);
     assert!(
         text(&o).contains("its directory name 'Shared-Lib' is not a package id"),
         "{}",
         text(&o)
     );
-    assert!(!schema.join("fpkg.lock").exists());
-    let o = code(env.fpkg(&schema, &["check"]), 1);
+    assert!(!project.join("fpkg.lock").exists());
+    let o = code(env.fpkg(&project, &["check"]), 1);
     assert!(
         text(&o).contains("its directory name 'Shared-Lib' is not a package id"),
         "{}",
         text(&o)
     );
     write(&env.root.join("shared_lib/packagespec.lua"), lib);
-    write(&schema.join("packagespec.lua"), &spec("../shared_lib"));
-    ok(env.fpkg(&schema, &["install"]));
-    ok(env.fpkg(&schema, &["install", "--locked"]));
-    assert!(read(&schema.join("fpkg.lock")).contains("source = \"path+../shared_lib\""));
+    write(&project.join("packagespec.lua"), &spec("../shared_lib"));
+    ok(env.fpkg(&project, &["install"]));
+    ok(env.fpkg(&project, &["install", "--locked"]));
+    assert!(read(&project.join("fpkg.lock")).contains("source = \"path+../shared_lib\""));
 }
 
 #[test]
@@ -1981,16 +1994,16 @@ fn a_cyclic_lock_is_refused() {
 #[test]
 fn check_lists_problems_and_dependencies_nothing_provides() {
     let env = Env::new();
-    let schema = env.root.join("schema");
+    let project = env.root.join("project");
     write(
-        &schema.join("packagespec.lua"),
-        "Package:describe(function(s)\n  s.name    = 'Schema'\n  s.version = '0.1.0'\n  s.license = 'MIT'\n  s.depends 'flx'\n  s.depends 'inner'\nend)\n",
+        &project.join("packagespec.lua"),
+        "Package:describe(function(s)\n  s.name    = 'Project'\n  s.version = '0.1.0'\n  s.license = 'MIT'\n  s.depends 'flx'\n  s.depends 'inner'\nend)\n",
     );
     write(
-        &schema.join("packages/inner/packagespec.lua"),
+        &project.join("packages/inner/packagespec.lua"),
         "Package:describe(function(s)\n  s.name    = 'Inner'\n  s.version = '1.0.0'\n  s.summary = 'A package.'\n  s.license = 'MIT'\nend)\n",
     );
-    let o = ok(env.fpkg(&schema, &["check"]));
+    let o = ok(env.fpkg(&project, &["check"]));
     let out = text(&o);
     assert!(
         out.contains(
@@ -1999,24 +2012,24 @@ fn check_lists_problems_and_dependencies_nothing_provides() {
         "{out}"
     );
     assert!(
-        out.contains("schema (project manifest)") && !out.contains("inner 1.0.0"),
+        out.contains("project (project manifest)") && !out.contains("inner 1.0.0"),
         "a package without problems is left out: {out}"
     );
     assert!(
         out.contains("2 checked, 0 with errors, 1 with warnings"),
         "{out}"
     );
-    let o = ok(env.fpkg(&schema, &["-v", "check"]));
+    let o = ok(env.fpkg(&project, &["-v", "check"]));
     assert!(text(&o).contains("inner 1.0.0"), "{}", text(&o));
-    let o = ok(env.fpkg(&schema, &["-q", "check"]));
+    let o = ok(env.fpkg(&project, &["-q", "check"]));
     assert!(!text(&o).contains("flx"), "{}", text(&o));
-    let o = ok(env.fpkg(&schema, &["--offline", "check"]));
+    let o = ok(env.fpkg(&project, &["--offline", "check"]));
     assert!(
         !text(&o).contains("'flx'"),
         "offline asks nothing: {}",
         text(&o)
     );
-    let o = code(env.fpkg(&schema, &["check", "flx"]), 2);
+    let o = code(env.fpkg(&project, &["check", "flx"]), 2);
     assert!(
         text(&o).contains("not a package of this project"),
         "{}",

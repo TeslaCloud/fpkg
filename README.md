@@ -151,7 +151,7 @@ finds the project by walking up from the current directory, or takes `--project 
 There are three kinds:
 
 - A **gamemode project** has a gamemode `<name>.txt` whose first token is `"<name>"` (in
-  any case, after `//` comments); the name is the project id. A schema such as `hl2rp` is one, and is the only folder a
+  any case, after `//` comments); the name is the project id. A gamemode built on Flux, such as `hl2rp`, is one, and is the only folder a
   server needs in `garrysmod/gamemodes/`: Flux is the package `flux`, installed with its
   dependencies into `packages/`. The root of a gamemode project is never packed or
   published. A fresh clone (no `packages/`, no lock) is a project already.
@@ -168,7 +168,7 @@ another expression, the constraint form needs parentheses:
 
 ```lua
 Package:describe(function(s)
-  s.name    = 'My Schema'
+  s.name    = 'My Project'
   s.version = '0.1.0'
 
   s.depends('flux', '~> 0.9')       -- >= 0.9.0, < 1.0.0
@@ -200,8 +200,8 @@ what Flux sets: `<gamemode>/packages/<id>/` (for a nested package
 (`^[a-z][a-z0-9_]{0,63}$`) and `--title` the display name (the name in title case by
 default):
 
-- `schema`: a gamemode project in `./<name>/` that depends on `flux` (`--flux` sets the
-  constraint, `~> 0.9` by default; it is accepted for this kind only): `<name>.txt`, a
+- `project`: a gamemode project (a gamemode built on Flux) in `./<name>/` that depends on
+  `flux` (`--flux` sets the constraint, `~> 0.9` by default; it is accepted for this kind only): `<name>.txt`, a
   `packagespec.lua` with a commented-out `-- s.depends 'gmsv_pg'` for servers that use
   PostgreSQL (`fpkg add gmsv_pg` uncomments it and drops the comment above it that says so),
   `gamemode/init.lua` and `cl_init.lua`, which include Flux's `boot.lua` (`init.lua` is
@@ -212,7 +212,7 @@ default):
   installed packages, the local config, `target/` and the task runtime's `.fpkg/garrysmod/`,
   an empty `config/` that Git keeps with its `.gitkeep`, a `.proofreader.yml` with the
   LuaJIT 3.0 style readers of Flux, a
-  working `schema/` folder (the main file, a client and a server hook, a citizen faction,
+  working `project/` folder (the main file, a client and a server hook, a citizen faction,
   the English phrases and a theme), and the container setup: a `Dockerfile` that bakes
   the checkout with its installed packages into a dedicated server image, a
   `docker-compose.yml` that runs it with the checkout mounted (SQLite, or PostgreSQL and
@@ -226,15 +226,16 @@ default):
   git tracks it. Flux loads it once the project depends on it: `fpkg add <name>`.
 - `plugin`: a Flux plugin folder (`plugin.yml`, the main file, a client and a server hook,
   a config key and its phrases) in `plugins/` of the project, else in the current
-  directory. A schema loads every plugin in its `plugins/`.
+  directory. A gamemode project loads every plugin in its `plugins/`.
 - `addon`: a Garry's Mod addon in `./<name>/` that runs on any gamemode without Flux
   (`addon.json`, `lua/autorun/<name>.lua` and a shared, a client and a server file), and
   is a standalone package project too, so that `fpkg check` and `fpkg pack` work on it.
   fpkg does not bundle dependencies into addons yet.
 
 `--minimal` writes only the files the kind needs to load, never the container setup: for a
-schema `<name>.txt`, `packagespec.lua`, the two gamemode files and `schema/sh_schema.lua`
-(which Flux includes unconditionally; without `<name>.yml` the schema loads no plugins),
+gamemode project `<name>.txt`, `packagespec.lua`, the two gamemode files and
+`project/sh_project.lua` (which Flux includes unconditionally; without `<name>.yml` the project
+loads no plugins),
 for a package its spec and main file, for a plugin a single-file `sh_<name>.lua`, for an
 addon its spec and the autorun file. `--minimal --skip-docker` is the same.
 
@@ -257,7 +258,7 @@ always is).
 symlink to `<dir>`, which must have a `packagespec.lua`. The id is `--as`, else the
 checkout's project id, so `fpkg link ../flux-ce` links `packages/flux`. A relative `<dir>`
 gives a relative link (`packages/flux -> ../../flux-ce`), an absolute one an absolute
-link. A symlink is always a workspace package: with flux-ce linked, a schema that depends
+link. A symlink is always a workspace package: with flux-ce linked, a project that depends
 on `flux` resolves, locks and installs with no registry at all, and a lock that has `flux`
 from a registry is merely stale. `link` refuses to replace an installed package unless
 `--force` (which also replaces a link), and never deletes a directory that has no marker.
@@ -315,8 +316,8 @@ When no project is found from the current directory, `install`, `verify` and `li
 look for a Garry's Mod server tree around it (a `garrysmod` directory with `gamemodes/`,
 or a directory with `garrysmod/gamemodes/`), or take `--server <dir>`, and process every
 project in `garrysmod/gamemodes/` in name order, each under a heading. One that fails
-does not stop the others; the exit code is the highest. A server owner drops the schema
-folder into `gamemodes/` and runs `fpkg install` anywhere in the server folder.
+does not stop the others; the exit code is the highest. A server owner drops the folder of a
+gamemode project into `gamemodes/` and runs `fpkg install` anywhere in the server folder.
 
 ### Root packages
 
@@ -594,15 +595,15 @@ MySQLOO's update check over HTTP is not made. A build of `fpkg-glua` without its
 feature has no `mysqloo`, and `require('mysqloo')` says so.
 
 **The virtual tree.** The runtime maps the game's paths onto disk. Inside a server
-(`<server>/garrysmod/gamemodes/<schema>`, or with `--server <dir>`), `garrysmod/` is the
+(`<server>/garrysmod/gamemodes/<project>`, or with `--server <dir>`), `garrysmod/` is the
 server's: `GAME` is `garrysmod/` with the gamemode's `content/` and the addons, `LUA`
 searches `garrysmod/lua/`, then `garrysmod/gamemodes/`, then the addons' `gamemodes/`, then
 the addons' `lua/`, `DATA` is `garrysmod/data/` and the database `garrysmod/sv.db`. A
-stand-alone checkout is `gamemodes/<schema>/` of a `garrysmod/` that lives in
-`<project>/.fpkg/garrysmod/` (`lua/`, `data/`, `sv.db`), created the first time a task
+stand-alone checkout `<project>` is `gamemodes/<id>/` (`<id>` being its project id) of a
+`garrysmod/` that lives in `<project>/.fpkg/garrysmod/` (`lua/`, `data/`, `sv.db`), created the first time a task
 writes there or calls `sql` (the first query opens `sv.db`, which creates it), never by
 listing or by a task that only reads files; it gets a `.gitignore` of `*`,
-so a schema needs no `.gitignore` line for it (the schema template has `/.fpkg/garrysmod/`
+so a project needs no `.gitignore` line for it (the template of `fpkg new project` has `/.fpkg/garrysmod/`
 all the same, so that `.fpkg/config.toml` can still be committed). `.fpkg/` itself is not
 part of the game's tree: `file.Find`, `file.Exists` and `include` do not see it. Symlinked
 packages are followed. Names are found whatever their case, as the game finds them, in every
@@ -622,7 +623,7 @@ leading `/`).
 ### Commands
 
 ```
-fpkg new schema <name> [--minimal] [--skip-docker] [--title t] [--flux c]  a gamemode project in ./<name>/
+fpkg new project <name> [--minimal] [--skip-docker] [--title t] [--flux c]  a gamemode project in ./<name>/
 fpkg new package <name> [--minimal] [--title t]  packages/<name>/ of the project, else ./<name>/
 fpkg new plugin <name> [--minimal] [--title t]   a Flux plugin in plugins/ of the project, else ./
 fpkg new addon <name> [--minimal] [--title t]    a Garry's Mod addon in ./<name>/
@@ -693,8 +694,8 @@ the lock is missing or stale under `--locked`, `4` `verify` found a difference.
 Typical flows:
 
 ```sh
-# A new schema
-fpkg new schema hl2rp --title "HL2 RP" && cd hl2rp
+# A new gamemode project
+fpkg new project hl2rp --title "HL2 RP" && cd hl2rp
 fpkg install                 # flux and its packages into packages/, fpkg.lock (commit it)
 fpkg add gmsv_pg             # the PostgreSQL module into packages/; copied to garrysmod/lua/bin
                              # by an install that knows the server folder

@@ -80,15 +80,15 @@ fn parse_env(s: &str) -> Result<Env, String> {
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
     /// Turn a directory into a project (a root packagespec.lua and packages/);
-    /// a schema with a gamemode <name>.txt is then a gamemode project. `fpkg
-    /// new` scaffolds a schema, package, plugin or addon
+    /// with a gamemode <name>.txt it is then a gamemode project. `fpkg new`
+    /// scaffolds a gamemode project, package, plugin or addon
     Init {
         /// The directory (default: --project, else the current directory)
         dir: Option<PathBuf>,
     },
-    /// Scaffold a schema (./<name>/), a package (packages/<name>/ of the
-    /// project, or ./<name>/ outside one), a Flux plugin (plugins/ of the
-    /// project, or ./ outside one) or a Garry's Mod addon (./<name>/)
+    /// Scaffold a gamemode project (./<name>/), a package (packages/<name>/
+    /// of the project, or ./<name>/ outside one), a Flux plugin (plugins/ of
+    /// the project, or ./ outside one) or a Garry's Mod addon (./<name>/)
     New {
         /// What to scaffold
         #[arg(value_enum)]
@@ -102,11 +102,12 @@ pub enum Cmd {
         /// The display name (default: the name, capitalized)
         #[arg(long)]
         title: Option<String>,
-        /// The constraint on flux, for a schema (default: ~> 0.9)
+        /// The constraint on flux, for a gamemode project (default: ~> 0.9)
         #[arg(long, value_name = "CONSTRAINT")]
         flux: Option<String>,
-        /// For a schema: leave out the Dockerfile, docker-compose.yml and
-        /// .dockerignore, and the Docker section of the README
+        /// For a gamemode project: leave out the Dockerfile,
+        /// docker-compose.yml and .dockerignore, and the Docker section of the
+        /// README
         #[arg(long)]
         skip_docker: bool,
     },
@@ -305,8 +306,8 @@ pub enum Cmd {
 /// What `fpkg new` scaffolds.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NewKind {
-    /// A gamemode project that depends on flux
-    Schema,
+    /// A gamemode project: a gamemode built on Flux, which depends on flux
+    Project,
     /// A Flux package
     Package,
     /// A Flux plugin
