@@ -636,7 +636,7 @@ fpkg server console lua_run 'print(engine.ActiveGamemode())'
 fpkg server errors               # the report of the log since the server started
 fpkg server logs -f
 fpkg server check                # up, the report, down: exit 1 on a Lua error or warning
-fpkg server down --volumes       # also delete the databases
+fpkg server down --volumes       # also delete the databases: what they hold is lost
 ```
 
 The stack is the one Flux defines for development: fpkg drives the `docker-compose.yml` of
@@ -659,7 +659,8 @@ compose files fpkg gives Compose an override of its own on standard input, which
   the server container also with the flux checkout and the database.
 
 `fpkg server config` prints the configuration Compose makes of all this (`docker compose
-config`), with the settings `up` would use, and starts nothing.
+config`), with the settings `up` would use, and starts nothing; a port `up` would refuse (below)
+is a warning, and the configuration shows the port that is set.
 
 **Stacks.** Each stack is a Compose project of its own, `fpkg-<project id>-<hash>` unless
 `--stack` or `[server] stack` names another, where the hash is the first 8 hexadecimal digits
@@ -671,19 +672,31 @@ fpkg works only on what it started:
 
 - `up`, `check`, `down` and `console` refuse (exit 2) a stack whose containers or networks
   lack its label, such as one started by hand with `docker compose up` or by an older script.
+  When the only such containers are ones that `docker compose run` made in a stack of fpkg's,
+  the error names them and the `docker rm -f` that removes them once they are done.
 - `up` and `check` refuse a stack that runs another project directory, and one whose volumes
   lack the label or were created for another directory, since they would take those volumes
   over. Compose keeps a volume that exists as it was created (it asks whether to recreate it,
   which would lose its data, and fpkg answers no), so fpkg cannot label the volumes of a
   stack that something else created: the error names them, and either `docker volume rm`
-  them (what they hold is lost) or choose another `--stack`.
+  them (what they hold is lost) or choose another `--stack`. They look at the stack again
+  after the image step, which can take minutes, and refuse it if it has changed meanwhile,
+  so that only the moment before `docker compose up` is left for another start of the stack.
 - `down` and `console` refuse a stack that runs another project directory, unless `--stack`
-  names it.
+  names it; the error names that directory, where to run them instead.
+- `down --volumes` never deletes volumes that were created for another project directory,
+  `--stack` or not: it refuses (exit 2) and names the directory, where `fpkg server down
+  --volumes --stack <name>` deletes them. When that checkout is gone, `docker volume rm` deletes them, and
+  what they hold is lost.
 - `errors`, `wait` and `logs` read any stack, after a line on standard error that names the
   project directory it runs (a warning when that is not the project where fpkg runs).
 - An answer from Docker that fpkg cannot read while it checks who started a stack (a failed or
   short `docker inspect`, a daemon that does not answer within 30 seconds) is an error (exit
-  1), and nothing is changed.
+  1), and nothing is changed. A step of a removal (`docker stop`, `rm`, `network rm`, `volume
+  rm`) that takes longer than 90 seconds is an error as well, which names the command that
+  finishes the removal; Docker may still be doing it.
+- `errors` and `logs` read the log for as long as Docker sends it, with no bound of their own;
+  `wait` gives up at its timeout.
 
 **Images.** Each flux checkout runs an image of its own, `<image of the compose file>:fpkg-<hash
 of the checkout directory>` (`flux-dev:fpkg-1a2b3c4d`), built from that checkout's Dockerfile and entry point, so that
@@ -707,7 +720,8 @@ fail.
 
 **Commands.**
 
-- `up` removes what is left of the stack (its containers and network; the volumes stay),
+- `up` removes what is left of the stack (its containers with their anonymous volumes, and its
+  network; the named volumes, which hold the databases, stay),
   creates `config/` and `packages/` in the project when they are missing (Docker would create
   them owned by root), starts the stack (`docker compose up -d`, with the profile of the
   database) and waits as `wait` does. `--db` is `sqlite`, `postgres` or `mariadb`; `--map` and
@@ -737,19 +751,30 @@ fail.
   context), so not on Windows.
 - `logs [-f]` prints the log since the server started, without escape sequences and carriage
   returns; the words after the options go to `docker logs` (`--tail 50`, `--timestamps`).
-- `check` is `up` followed by the removal of the containers and network its `up` created, once
-  Docker still says that they are this project's (the volumes stay), with the exit code of
-  `up`. They are removed when `docker compose up` fails as well. Ctrl+C or SIGTERM stops the
-  wait or the start, removes them without waiting for the server to stop, and exits 130; a
-  second one ends fpkg at once and leaves the stack (`fpkg server down` removes it). On
-  Windows Ctrl+C ends fpkg as any program.
+- `check` is `up` followed by the removal of the containers and network that the listing of
+  the stack right after its `docker compose up` holds, once Docker still says that they are
+  this project's (the named volumes stay), with the exit code of `up`. They are removed when
+  `docker compose up` fails as well. When that listing failed, `check` removes what the stack
+  holds at the end, after the same check.
 - `down [--volumes]` stops the server, then the database containers, and removes them and the
-  network of the stack; `--volumes` also removes the volumes fpkg created for it: the
-  databases, the server's data and the Workshop downloads. It leaves volumes that lack its
-  label, with a warning, and refuses (exit 2) a stack that has only such volumes.
+  network of the stack; `--volumes` also deletes the volumes fpkg created for it from this
+  checkout, and what they hold is lost: the databases, the server's data and the Workshop
+  downloads. It leaves volumes that lack its label, with a warning, and refuses (exit 2) a
+  stack that has only such volumes, or volumes created for another project directory.
 - `build [--flux DIR] [args...]` builds the image of the checkout (`docker compose build`, with
   the words after the options: `--no-cache-filter lua_shared` downloads the newest build of
   Flux's `lua_shared.so`).
+
+Ctrl+C or SIGTERM during `up`, `check` or `down` ends the step under way and exits 130. Before
+the stack starts, nothing more happens (an image build stops, nothing starts). During the start
+or the wait, `up` leaves the stack as it is and `check` removes it. A removal goes on: the
+docker commands of a removal run in a process group of their own, so a Ctrl+C typed in the
+terminal does not end them, and a stop that the signal cut short is followed by `docker rm -f`.
+Another signal at least a second after the first ends fpkg at once and leaves what it had not
+removed yet; one that comes sooner counts as the same signal, since `timeout` and a terminal
+send it to fpkg and to the processes of its group together. A removal that fails names the
+`fpkg server down --stack <name>` that finishes it, which also removes what a second signal
+left. On Windows Ctrl+C ends fpkg as any program.
 
 Exit codes: `up`, `check`, `wait` and `errors` exit 1 when the log has a Lua error or a
 lua_shared warning, or the server did not boot; any command exits 1 when the stack is not up,
@@ -757,7 +782,7 @@ the server is not running, a Docker command fails or does not answer, or the con
 answer, 2 for a usage error or what fpkg leaves to a human: a stack or volumes fpkg did not
 start or that run another checkout, a port another stack publishes, a project that is not a
 gamemode or has no flux checkout, a link that leads nowhere, and 130 after Ctrl+C or SIGTERM
-during `check`. With `--json`, `up`, `check`, `wait` and `errors` print `{stack, boot,
+during `up`, `check` or `down`. With `--json`, `up`, `check`, `wait` and `errors` print `{stack, boot,
 report}` (`up` and `check` with the `project` and the `port` as well; `boot` with `booted`,
 `start`, `boot`, `reason` and `tail`, `report` with `errors`, `warnings` and `entries` of
 `kind`, `text` and `count`), `console` prints `{stack, command, answer, complete}` and `list` a
@@ -799,7 +824,7 @@ and `FLUX_SCHEMA_PATH` are the project (`--project`). While `FLUX_SERVER_PROJECT
 `down` refuses to run without `--stack`, since the stack the variable names is not the one
 `down` would remove. The script's stacks lack fpkg's labels, so fpkg leaves them, and their
 volumes, as they are: `docker compose -p <name> down` removes such a stack of your own, and
-`docker volume rm` its volumes.
+`docker volume rm` deletes its volumes, and what they hold is lost.
 
 ### Commands
 
