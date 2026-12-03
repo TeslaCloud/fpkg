@@ -798,8 +798,8 @@ that is set, with what takes its place: `FLUX_SERVER_PROJECT` is `--stack` (or
 and `FLUX_SCHEMA_PATH` are the project (`--project`). While `FLUX_SERVER_PROJECT` is set,
 `down` refuses to run without `--stack`, since the stack the variable names is not the one
 `down` would remove. The script's stacks lack fpkg's labels, so fpkg leaves them, and their
-volumes, as they are: `docker compose -p <name> down` removes such a stack, and `docker volume
-rm` its volumes.
+volumes, as they are: `docker compose -p <name> down` removes such a stack of your own, and
+`docker volume rm` its volumes.
 
 ### Commands
 
