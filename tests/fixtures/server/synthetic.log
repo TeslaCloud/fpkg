@@ -1,9 +1,9 @@
-Starting the "hl2rp" schema in the development environment, database adapter: pg
+Starting the "hl2rp" project in the development environment, database adapter: pg
 lua_shared: development (FLUX_ENV)
-#lua_shared: a changed gamemode file runs again: hl2rp/schema/sh_schema.lua
+#lua_shared: a changed gamemode file runs again: hl2rp/project/sh_project.lua
 lua_shared: production (default)
-lua_shared: hl2rp/schema/sh_old.lua: string.len is deprecated
-#lua_shared: hl2rp/schema/sh_old.lua: string.len is deprecated
+lua_shared: hl2rp/project/sh_old.lua: string.len is deprecated
+#lua_shared: hl2rp/project/sh_old.lua: string.len is deprecated
 NL: hl2rp/plugins/doors/sh_plugin.lua: a global is assigned in a function
 hl2rp/plugins/doors/sv_hooks.lua:12:5: warning: unused variable 'door'
 hl2rp/plugins/doors/sv_hooks.lua:12:5: warning: unused variable 'door'
@@ -37,4 +37,4 @@ plain text ends it.
 An ]0;title operating system command stays, (Ba charset goes
 [ERROR] carriagereturn line
 Boot complete in 2.5 second(s)
-#lua_shared: hl2rp/schema/sh_old.lua: string.len is deprecated
+#lua_shared: hl2rp/project/sh_old.lua: string.len is deprecated

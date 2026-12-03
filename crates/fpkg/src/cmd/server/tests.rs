@@ -118,7 +118,7 @@ fn boot_lines_or_the_end_of_the_log() {
     assert!(boot.booted());
     assert_eq!(
         boot.render(),
-        "Starting the \"hl2rp\" schema in the development environment, database adapter: sqlite\nBoot complete in 1.125 second(s)\n\n"
+        "Starting the \"hl2rp\" project in the development environment, database adapter: sqlite\nBoot complete in 1.125 second(s)\n\n"
     );
     let lines: Vec<String> = (1..=40).map(|i| format!("line {i}\r\n\r\n")).collect();
     let failed = Boot::of(&lines.concat(), || "the server stopped".into());

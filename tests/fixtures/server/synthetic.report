@@ -1,8 +1,8 @@
 5 Lua error(s), 4 lua_shared warning(s):
 
-lua_shared: hl2rp/schema/sh_old.lua: string.len is deprecated
+lua_shared: hl2rp/project/sh_old.lua: string.len is deprecated
 
-#lua_shared: hl2rp/schema/sh_old.lua: string.len is deprecated
+#lua_shared: hl2rp/project/sh_old.lua: string.len is deprecated
 (2 times)
 
 NL: hl2rp/plugins/doors/sh_plugin.lua: a global is assigned in a function

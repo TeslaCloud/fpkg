@@ -1,5 +1,5 @@
-gmsv_pg is not installed in the schema checkout: using the gmsv_pg package of the image.
-Starting the "hl2rp" schema in the development environment, database adapter: sqlite
+gmsv_pg is not installed in the project checkout: using the gmsv_pg package of the image.
+Starting the "hl2rp" project in the development environment, database adapter: sqlite
 Auto detecting CPU
 Using default binary: ./bin/linux64/srcds
 LD_LIBRARY_PATH=/home/steam/flux_server/bin/linux64:.:bin/linux64:linux64:
@@ -107,9 +107,9 @@ Changing gamemode to HL2 RP (hl2rp)
 Network: IP 172.25.0.2, mode MP, dedicated Yes, ports 27015 SV / 41543 CL
 [38;2;156;241;255mFlux core version 0.9.0 (Root Beer)[39m[38;2;156;241;255m
 [39m[38;2;156;241;255mEnvironment: development[39m[38;2;156;241;255m
-[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mReading and loading schema dependencies from gamemodes/hl2rp/hl2rp.yml[39m[38;2;156;241;255m
-[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mSchema plugins: 3d_texts, chatbox, crosshair, hints, observer, stamina, static_ents, third_person, weapon_select, characters, auto_walk, raise_gun, items, factions, containers, currencies, vendors, doors, door_keys, area_display, map_scenes, ragdoll, visible_legs, shared_flashlight, pickup_objects, display_typing, spawn_points, spawn_saver, stats, damage, prop_protection, map_cleaner, game_time, specter, rp_commands, recognize, voice_lines, player_search, animations, gamemastery, cinematics, d20, levels, limbs, radios, combat, dev_hud, profiler[39m[38;2;156;241;255m
-[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/3d_texts[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mReading and loading project dependencies from gamemodes/hl2rp/hl2rp.yml[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mProject plugins: 3dtexts, chatbox, crosshair, hints, observer, stamina, static_ents, third_person, weapon_select, characters, auto_walk, raise_gun, items, factions, containers, currencies, vendors, doors, door_keys, area_display, map_scenes, ragdoll, visible_legs, shared_flashlight, pickup_objects, display_typing, spawn_points, spawn_saver, stats, damage, prop_protection, map_cleaner, game_time, specter, rp_commands, recognize, voice_lines, player_search, animations, gamemastery, cinematics, d20, levels, limbs, radios, combat, dev_hud, profiler[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/3dtexts[39m[38;2;156;241;255m
 [39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/chatbox[39m[38;2;156;241;255m
 [39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/cl_crosshair.lua[39m[38;2;156;241;255m
 [39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/hints[39m[38;2;156;241;255m
@@ -158,7 +158,7 @@ Network: IP 172.25.0.2, mode MP, dedicated Yes, ports 27015 SV / 41543 CL
 [39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/combat[39m[38;2;156;241;255m
 [39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/cl_dev_hud.lua[39m[38;2;156;241;255m
 [39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/sh_profiler.lua[39m[38;2;156;241;255m
-[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mItem 'medical_bandage' of hl2rp/schema/items/sh_medical_bandage.lua has a model the server does not have: models/pg_props/pg_obj/pg_bandage.mdl[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mItem 'medical_bandage' of hl2rp/project/items/sh_medical_bandage.lua has a model the server does not have: models/pg_props/pg_obj/pg_bandage.mdl[39m[38;2;156;241;255m
 [39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/plugins/data_file[39m[38;2;156;241;255m
 [39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/plugins/force_fields[39m[38;2;156;241;255m
 [39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/plugins/scanner[39m[38;2;156;241;255m
@@ -187,7 +187,7 @@ Network: IP 172.25.0.2, mode MP, dedicated Yes, ports 27015 SV / 41543 CL
 [39m[38;2;0;255;255m  ConfigEntry Load (0s) [39m[38;2;100;220;100mSELECT * FROM "config_entries" ORDER BY "id" ASC;[39m[38;2;156;241;255m
 [39m[38;2;0;255;255m  Ban Load (0s) [39m[38;2;100;220;100mSELECT * FROM "bans" ORDER BY "id" ASC;[39m[38;2;156;241;255m
 [39m[38;2;0;255;255m  User Load (0s) [39m[38;2;100;220;100mSELECT * FROM "users" WHERE NOT ("role" = ?) LIMIT 1;[39m[38;2;200;200;200m ["user"][39m[38;2;156;241;255m
-[39m[38;2;255;200;0mNobody can manage this server yet. To become its administrator, join it and run flc role set <your name> admin in this console, with the name in double quotes if it has spaces, or put your SteamID (STEAM_0:X:Y) under bolt_root_steamid in the config/settings.yml file of your schema and restart the server.
+[39m[38;2;255;200;0mNobody can manage this server yet. To become its administrator, join it and run flc role set <your name> admin in this console, with the name in double quotes if it has spaces, or put your SteamID (STEAM_0:X:Y) under bolt_root_steamid in the config/settings.yml file of your project and restart the server.
 [39m[38;2;0;255;255m  Character Load (0s) [39m[38;2;100;220;100mSELECT * FROM "characters" ORDER BY "id" ASC;[39m[38;2;156;241;255m
 [39m[38;2;0;255;255m  Item ID Block Create (0s) [39m[38;2;100;220;100mINSERT INTO "item_id_blocks" ("created_at", "updated_at") VALUES (?, ?);[39m[38;2;200;200;200m ["2026-12-03T11:40:38Z", "2026-12-03T11:40:38Z"][39m[38;2;156;241;255m
 [39m[38;2;0;255;255m  User Load (0s) [39m[38;2;100;220;100mSELECT * FROM "users" WHERE "steam_id" = ? LIMIT 1;[39m[38;2;200;200;200m ["GAMEMASTER_POOL"][39m[38;2;156;241;255m
