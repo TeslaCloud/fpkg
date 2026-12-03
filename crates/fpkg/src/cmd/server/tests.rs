@@ -6,9 +6,10 @@ use fpkg_core::config::Config;
 use fpkg_core::spec::Env;
 
 use super::console::{self, Reading};
+use super::docker::{self, ComposeModel, Owner, Published, Resource, Stack};
 use super::report::{self, Boot, Kind, Report};
 use super::*;
-use crate::{Cli, Cmd, ServerCmd};
+use crate::{Cli, Cmd, Database, ServerCmd};
 
 fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -152,11 +153,11 @@ const UNKNOWN: &str =
 #[test]
 fn the_answer_is_what_the_console_printed_between_the_echo_and_the_marker() {
     assert_eq!(
-        console::answer(ANSWERED, "lua_run print(1+1)", "MARKER_X"),
+        console::answer(ANSWERED, "lua_run print(1+1)", "MARKER_X", true),
         ["> print(1+1)...", "2"]
     );
     assert_eq!(
-        console::answer(FAILED, "lua_run error(\"boom\")", "MARKER_X"),
+        console::answer(FAILED, "lua_run error(\"boom\")", "MARKER_X", true),
         [
             "> error(\"boom\")...",
             "",
@@ -166,20 +167,57 @@ fn the_answer_is_what_the_console_printed_between_the_echo_and_the_marker() {
         ]
     );
     assert_eq!(
-        console::answer(UNKNOWN, "no_such_cmd_x", "MARKER_X"),
+        console::answer(UNKNOWN, "no_such_cmd_x", "MARKER_X", true),
         ["Unknown command \"no_such_cmd_x\""]
     );
     let late = format!("{UNKNOWN}a callback answers\r\n\r\n");
     assert_eq!(
-        console::answer(&late, "no_such_cmd_x", "MARKER_X"),
+        console::answer(&late, "no_such_cmd_x", "MARKER_X", true),
         ["Unknown command \"no_such_cmd_x\"", "a callback answers"],
         "what comes after the marker is part of the answer"
     );
     assert_eq!(
-        console::answer("echo MARKER_X\r\nstatus\r\nx\r\n", "status", "MARKER_X"),
+        console::answer(
+            "echo MARKER_X\r\nstatus\r\nx\r\n",
+            "status",
+            "MARKER_X",
+            true
+        ),
         ["echo MARKER_X", "x"],
         "the echoes are taken in order"
     );
+    assert_eq!(
+        console::answer(
+            "status\nhostname: x\nMARKER_X\n",
+            "status",
+            "MARKER_X",
+            false
+        ),
+        ["status", "hostname: x"],
+        "without a terminal nothing is echoed, and an answer line equal to the command stays"
+    );
+}
+
+#[test]
+fn a_console_command_is_one_line_without_control_characters() {
+    let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        console_command(&words(&["lua_run", "print(1)"])).unwrap(),
+        "lua_run print(1)"
+    );
+    assert_eq!(console_command(&words(&["  status "])).unwrap(), "status");
+    for bad in [
+        &[][..],
+        &["  "][..],
+        &["a\nb"][..],
+        &["a\rb"][..],
+        &["\x03"][..],
+        &["x\x10\x11"][..],
+        &["\x1b[A"][..],
+    ] {
+        let e = console_command(&words(bad)).unwrap_err();
+        assert_eq!(crate::cmd::exit_code(&e), crate::EXIT_HUMAN, "{bad:?}");
+    }
 }
 
 #[test]
@@ -266,8 +304,24 @@ fn log_lines_lose_escapes_and_carriage_returns() {
 
 #[test]
 fn stack_names() {
-    assert_eq!(default_stack("hl2rp"), "fpkg-hl2rp");
-    assert_eq!(default_stack("My.RP"), "fpkg-my-rp");
+    let a = default_stack("hl2rp", Path::new("/src/hl2rp"));
+    let b = default_stack("hl2rp", Path::new("/src/agents/hl2rp"));
+    assert!(
+        a.starts_with("fpkg-hl2rp-") && a.len() == "fpkg-hl2rp-".len() + 8,
+        "{a}"
+    );
+    assert_ne!(a, b, "each checkout has a stack of its own");
+    assert_eq!(
+        a,
+        default_stack("hl2rp", Path::new("/src/hl2rp")),
+        "and keeps it"
+    );
+    assert_eq!(
+        default_stack("hl2rp", Path::new("/x")),
+        format!("fpkg-hl2rp-{}", &fpkg_core::sha256_hex(b"/x")[..8])
+    );
+    assert!(default_stack("My.RP", Path::new("/x")).starts_with("fpkg-my-rp-"));
+    assert_eq!(stack_problem(&a), None);
     assert_eq!(stack_problem("flux-fpkgdev"), None);
     assert_eq!(stack_problem("0_a-b"), None);
     assert!(stack_problem("").is_some());
@@ -275,13 +329,15 @@ fn stack_names() {
     assert!(stack_problem("Flux").is_some());
     assert!(stack_problem("a b").is_some());
     let mut config = Config::default();
-    assert_eq!(
-        stack_name(None, &config, Some("hl2rp")).unwrap(),
-        "fpkg-hl2rp"
+    let hl2rp = project("/src/hl2rp", true);
+    assert_eq!(stack_name(None, &config, Some(&hl2rp)).unwrap(), a);
+    assert!(
+        stack_name(None, &config, Some(&project("/src/pkg", false))).is_err(),
+        "a project that is not a gamemode names no stack"
     );
     config.server.stack = Some("flux-agent".into());
     assert_eq!(
-        stack_name(None, &config, Some("hl2rp")).unwrap(),
+        stack_name(None, &config, Some(&hl2rp)).unwrap(),
         "flux-agent"
     );
     assert_eq!(
@@ -293,6 +349,19 @@ fn stack_names() {
     config.server.stack = None;
     let e = stack_name(None, &config, None).unwrap_err();
     assert!(e.to_string().contains("--stack"), "{e}");
+}
+
+/// A project at `root` without looking at the disk.
+fn project(root: &str, gamemode: bool) -> Project {
+    let root = PathBuf::from(root);
+    Project {
+        given_root: root.clone(),
+        id: root.file_name().unwrap().to_string_lossy().into_owned(),
+        root,
+        gamemode,
+        server: None,
+        current_package: None,
+    }
 }
 
 /// `fpkg server <args>` as clap parses it.
@@ -308,7 +377,7 @@ fn parse(args: &[&str]) -> Result<(Cli, ServerCmd), clap::Error> {
 
 fn start(args: &[&str]) -> ServerStart {
     match parse(args).unwrap().1 {
-        ServerCmd::Up { start } | ServerCmd::Check { start } => start,
+        ServerCmd::Up { start } | ServerCmd::Check { start } | ServerCmd::Config { start } => start,
         other => panic!("{other:?}"),
     }
 }
@@ -337,13 +406,17 @@ fn arguments() {
         "--flux",
         "../flux-ce",
     ]);
-    assert_eq!(s.db.as_deref(), Some("mariadb"));
+    assert_eq!(s.db, Some(Database::Mariadb));
     assert_eq!(s.stack.stack.as_deref(), Some("flux-fpkgdev"));
     assert_eq!((s.port, s.timeout), (Some(27125), 2.5));
     assert_eq!(s.workshop_collection.as_deref(), Some(""));
     assert_eq!(s.map.as_deref(), Some("rp_city24_v2"));
     assert_eq!(s.flux.as_deref(), Some(Path::new("../flux-ce")));
     assert!(parse(&["up", "--db", "pg"]).is_err());
+    assert_eq!(
+        start(&["config", "--db", "postgres"]).db,
+        Some(Database::Postgres)
+    );
     assert!(parse(&["up", "--timeout", "-1"]).is_err());
     assert!(parse(&["up", "--timeout", "inf"]).is_err());
     assert!(parse(&["up", "--port", "70000"]).is_err());
@@ -413,33 +486,34 @@ fn arguments() {
 #[test]
 fn settings_come_from_flags_then_configuration_then_defaults() {
     let mut config = Config::default();
-    let defaults = Settings::resolve(&start(&["up"]), None, &config, "hl2rp").unwrap();
+    let hl2rp = project("/src/hl2rp", true);
+    let defaults = Settings::resolve(&start(&["up"]), None, &config, &hl2rp).unwrap();
     assert_eq!(
         defaults,
         Settings {
-            stack: "fpkg-hl2rp".into(),
-            port: DEFAULT_PORT,
+            stack: default_stack("hl2rp", Path::new("/src/hl2rp")),
+            port: None,
             map: None,
             workshop_collection: None,
-            db: "sqlite".into(),
+            db: Database::Sqlite,
             env: Env::Development,
         }
     );
     config.server.stack = Some("mine".into());
-    config.server.port = Some(27200);
+    config.server.port = Some(" 27200".into());
     config.server.map = Some("rp_city24_v2".into());
     config.server.workshop_collection = Some(String::new());
-    config.server.db = Some("postgres".into());
+    config.server.db = Some("Postgres".into());
     config.server.env = Some("test".into());
-    let configured = Settings::resolve(&start(&["up"]), None, &config, "hl2rp").unwrap();
+    let configured = Settings::resolve(&start(&["up"]), None, &config, &hl2rp).unwrap();
     assert_eq!(
         configured,
         Settings {
             stack: "mine".into(),
-            port: 27200,
+            port: Some(27200),
             map: Some("rp_city24_v2".into()),
             workshop_collection: Some(String::new()),
-            db: "postgres".into(),
+            db: Database::Postgres,
             env: Env::Test,
         }
     );
@@ -459,41 +533,178 @@ fn settings_come_from_flags_then_configuration_then_defaults() {
         ]),
         Some(Env::Production),
         &config,
-        "hl2rp",
+        &hl2rp,
     )
     .unwrap();
     assert_eq!(
         flagged,
         Settings {
             stack: "flux-fpkgdev".into(),
-            port: 27125,
+            port: Some(27125),
             map: Some("gm_flatgrass".into()),
             workshop_collection: Some("123".into()),
-            db: "mariadb".into(),
+            db: Database::Mariadb,
             env: Env::Production,
         }
     );
+    let resolve =
+        |config: &Config, args: &[&str]| Settings::resolve(&start(args), None, config, &hl2rp);
     config.server.db = Some("pg".into());
-    let e = Settings::resolve(&start(&["up"]), None, &config, "hl2rp").unwrap_err();
+    let e = resolve(&config, &["up"]).unwrap_err();
     assert!(e.to_string().contains("sqlite, postgres, mariadb"), "{e}");
+    assert!(
+        resolve(&config, &["up", "--db", "sqlite"]).is_ok(),
+        "a flag passes over a wrong setting"
+    );
     config.server.db = None;
     config.server.env = Some("staging".into());
-    assert!(Settings::resolve(&start(&["up"]), None, &config, "hl2rp").is_err());
+    assert!(resolve(&config, &["up"]).is_err());
     config.server.env = None;
-    assert!(Settings::resolve(&start(&["up", "--port", "0"]), None, &config, "hl2rp").is_err());
+    assert!(resolve(&config, &["up", "--port", "0"]).is_err());
+    for bad in ["0", "70000", "x", "27115.5", "true"] {
+        config.server.port = Some(bad.into());
+        let e = resolve(&config, &["up"]).unwrap_err();
+        assert!(e.to_string().contains("not a port"), "{bad}: {e}");
+    }
+    assert!(resolve(&config, &["up", "--port", "27125"]).is_ok());
+}
+
+#[test]
+fn the_port_is_the_one_set_else_the_old_one_else_the_first_free_one() {
+    let published = |port: u16, stack: Option<&str>| Published {
+        port,
+        stack: stack.map(str::to_string),
+        container: format!("c{port}"),
+    };
+    let others = [
+        published(27115, Some("flux-agent")),
+        published(27116, None),
+        published(27117, Some("mine")),
+    ];
+    assert_eq!(pick_port("mine", None, None, &[]).unwrap(), DEFAULT_PORT);
+    assert_eq!(
+        pick_port("mine", None, None, &others).unwrap(),
+        27117,
+        "the port of the stack being replaced is free for it"
+    );
+    assert_eq!(
+        pick_port("mine", None, Some(27200), &others).unwrap(),
+        27200
+    );
+    assert_eq!(
+        pick_port("mine", None, Some(27115), &others).unwrap(),
+        27117,
+        "an old port that another stack took is not taken back"
+    );
+    assert_eq!(
+        pick_port("mine", Some(27300), None, &others).unwrap(),
+        27300
+    );
+    let e = pick_port("mine", Some(27115), None, &others).unwrap_err();
+    assert_eq!(crate::cmd::exit_code(&e), crate::EXIT_HUMAN);
+    assert!(
+        e.to_string()
+            .contains("port 27115 is published by the stack flux-agent (container c27115)"),
+        "{e}"
+    );
+    let e = pick_port("mine", Some(27116), None, &others).unwrap_err();
+    assert!(e.to_string().contains("the container c27116"), "{e}");
+    let all: Vec<Published> = (DEFAULT_PORT..DEFAULT_PORT + 100)
+        .map(|p| published(p, Some("x")))
+        .collect();
+    assert!(pick_port("mine", None, None, &all).is_err());
+}
+
+#[test]
+fn published_ports_from_docker_ps() {
+    assert_eq!(
+        docker::host_ports(
+            "0.0.0.0:27115->27015/udp, [::]:27115->27015/udp, 0.0.0.0:27115->27015/tcp, 27016/tcp"
+        )
+        .into_iter()
+        .collect::<Vec<_>>(),
+        [27115]
+    );
+    assert_eq!(
+        docker::host_ports("127.0.0.1:8000-8002->8000-8002/tcp")
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [8000, 8001, 8002]
+    );
+    assert!(docker::host_ports("").is_empty());
+    assert!(docker::host_ports("0.0.0.0:x->1/tcp, :->").is_empty());
+    let found = docker::parse_published(
+        "flux-agent\tflux-agent-flux-1\t0.0.0.0:27115->27015/udp, 0.0.0.0:27115->27015/tcp\n\tlonely\t0.0.0.0:5432->5432/tcp\nbroken line\n",
+    );
+    assert_eq!(
+        found,
+        [
+            Published {
+                port: 27115,
+                stack: Some("flux-agent".into()),
+                container: "flux-agent-flux-1".into()
+            },
+            Published {
+                port: 5432,
+                stack: None,
+                container: "lonely".into()
+            },
+        ]
+    );
+}
+
+#[test]
+fn each_checkout_has_an_image_of_its_own() {
+    let flux = Path::new("/src/flux-ce");
+    let hash = &fpkg_core::sha256_hex(b"/src/flux-ce")[..8];
+    assert_eq!(
+        image_tag(Some("flux-dev"), flux),
+        format!("flux-dev:fpkg-{hash}")
+    );
+    assert_eq!(
+        image_tag(Some("flux-dev:latest"), flux),
+        format!("flux-dev:fpkg-{hash}")
+    );
+    assert_eq!(
+        image_tag(Some("registry:5000/flux/dev"), flux),
+        format!("registry:5000/flux/dev:fpkg-{hash}")
+    );
+    assert_eq!(
+        image_tag(Some("flux-dev@sha256:abc"), flux),
+        format!("flux-dev:fpkg-{hash}")
+    );
+    assert_eq!(image_tag(None, flux), format!("flux-dev:fpkg-{hash}"));
+    assert_ne!(
+        image_tag(None, flux),
+        image_tag(None, Path::new("/src/wt/flux-ce"))
+    );
+}
+
+#[test]
+fn an_image_older_than_its_files() {
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("Dockerfile.dev");
+    std::fs::write(&file, "FROM x\n").unwrap();
+    let files = vec![t.path().join("missing"), file.clone()];
+    assert_eq!(
+        newer_than("2000-01-01T00:00:00Z", &files),
+        Some(file.clone())
+    );
+    assert_eq!(newer_than("2999-01-01T00:00:00.123456789Z", &files), None);
+    assert_eq!(newer_than("not a time", &files), None);
 }
 
 #[test]
 fn compose_gets_the_project_and_the_settings() {
     let settings = Settings {
         stack: "flux-fpkgdev".into(),
-        port: 27125,
+        port: None,
         map: None,
         workshop_collection: Some(String::new()),
-        db: "postgres".into(),
+        db: Database::Postgres,
         env: Env::Development,
     };
-    let env = compose_env("hl2rp", Path::new("/src/hl2rp"), &settings);
+    let env = compose_env("hl2rp", Path::new("/src/hl2rp"), &settings, 27125);
     assert_eq!(
         env,
         [
@@ -511,39 +722,79 @@ fn compose_gets_the_project_and_the_settings() {
         env.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
         COMPOSE_VARIABLES
     );
-    assert_eq!(up_args("sqlite"), ["up", "-d"]);
-    assert_eq!(up_args("postgres"), ["--profile", "postgres", "up", "-d"]);
-    assert_eq!(up_args("mariadb"), ["--profile", "mariadb", "up", "-d"]);
+    assert_eq!(up_args(Database::Sqlite), ["up", "-d"]);
+    assert_eq!(
+        up_args(Database::Postgres),
+        ["--profile", "postgres", "up", "-d"]
+    );
+    assert_eq!(
+        up_args(Database::Mariadb),
+        ["--profile", "mariadb", "up", "-d"]
+    );
 
     let t = tempfile::tempdir().unwrap();
     let flux = t.path();
-    let args = compose_args("s", flux, "quiet");
-    let file = flux.join(COMPOSE_FILE).display().to_string();
-    let dir = flux.display().to_string();
-    assert_eq!(
-        args,
-        [
-            "compose",
-            "--progress",
-            "quiet",
-            "-p",
-            "s",
-            "--project-directory",
-            dir.as_str(),
-            "-f",
-            file.as_str(),
-            "-f",
-            "-"
-        ]
-    );
+    let args = compose_args("s", flux, "quiet", true);
+    assert_eq!(&args[..5], ["compose", "--progress", "quiet", "-p", "s"]);
+    assert_eq!(&args[args.len() - 2..], ["-f", "-"]);
+    assert!(!compose_args("s", flux, "quiet", false).contains(&"-".to_string()));
     std::fs::write(flux.join(COMPOSE_OVERRIDE), "services: {}\n").unwrap();
-    let args = compose_args("s", flux, "auto");
+    let args = compose_args("s", flux, "auto", true);
     let local = flux.join(COMPOSE_OVERRIDE).display().to_string();
     assert_eq!(&args[9..], ["-f", local.as_str(), "-f", "-"]);
 }
 
+/// What `docker compose config --format json` prints for the compose file of flux-ce,
+/// cut down.
+fn model() -> ComposeModel {
+    ComposeModel::parse(&serde_json::json!({
+        "name": "flux-fpkgdev",
+        "services": {
+            "flux": {
+                "build": { "context": "/src/flux-ce", "dockerfile": "Dockerfile.dev" },
+                "image": "flux-dev",
+                "ports": [{ "published": "27125", "target": 27015, "protocol": "udp" }]
+            },
+            "postgres": { "image": "postgres:18.7", "profiles": ["postgres"] },
+            "mariadb": { "image": "mariadb:11.8", "profiles": ["mariadb"] }
+        },
+        "networks": { "default": { "name": "flux-fpkgdev_default" } },
+        "volumes": {
+            "data": { "name": "flux-fpkgdev_data" },
+            "workshop": { "name": "flux-fpkgdev_workshop" },
+            "postgres": { "name": "flux-fpkgdev_postgres" },
+            "mariadb": { "name": "flux-fpkgdev_mariadb" },
+            "shared": { "name": "elsewhere", "external": true }
+        }
+    }))
+}
+
 #[test]
-fn the_override_mounts_the_packages_and_labels_the_stack() {
+fn the_compose_model() {
+    let m = model();
+    assert_eq!(m.volumes, ["data", "mariadb", "postgres", "workshop"]);
+    assert_eq!(m.networks, ["default"]);
+    let flux = &m.services["flux"];
+    assert_eq!(flux.image.as_deref(), Some("flux-dev"));
+    assert_eq!(
+        flux.build
+            .as_ref()
+            .map(|b| (b.context.clone(), b.dockerfile.clone())),
+        Some((PathBuf::from("/src/flux-ce"), "Dockerfile.dev".into()))
+    );
+    let started = |db: &str| {
+        m.started(db)
+            .into_iter()
+            .map(|(n, _)| n.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(started("sqlite"), ["flux"]);
+    assert_eq!(started("postgres"), ["flux", "postgres"]);
+    assert_eq!(started("mariadb"), ["flux", "mariadb"]);
+}
+
+#[test]
+fn the_override_labels_everything_and_mounts_the_packages() {
     let mounts = vec![
         Mount {
             id: "gmsv_file".into(),
@@ -554,38 +805,43 @@ fn the_override_mounts_the_packages_and_labels_the_stack() {
             source: "/src/$HOME/\"quoted\" dir".into(),
         },
     ];
-    let labels = [
-        (LABEL_PROJECT, "/src/hl2rp".to_string()),
-        (LABEL_FLUX, "/src/flux-ce".to_string()),
-        (LABEL_DB, "sqlite".to_string()),
-    ];
-    assert_eq!(
-        override_file("hl2rp", &mounts, &labels),
-        r#"services:
-  flux:
-    labels:
-      dev.fluxpkg.project: "/src/hl2rp"
-      dev.fluxpkg.flux: "/src/flux-ce"
-      dev.fluxpkg.db: "sqlite"
-    volumes:
-      - sqlite:/home/steam/sqlite
-      - type: bind
-        source: "/src/gmsv_file"
-        target: "/home/steam/flux_server/garrysmod/gamemodes/hl2rp/packages/gmsv_file"
-      - type: bind
-        source: "/src/$$HOME/\"quoted\" dir"
-        target: "/home/steam/flux_server/garrysmod/gamemodes/hl2rp/packages/odd"
-networks:
-  default:
-    labels:
-      dev.fluxpkg.project: "/src/hl2rp"
-volumes:
-  sqlite:
-"#
+    let m = model();
+    let text = override_file(&Overlay {
+        gamemode: "hl2rp",
+        root: Path::new("/src/hl2rp"),
+        flux: Path::new("/src/flux-ce"),
+        db: Database::Postgres,
+        mounts: &mounts,
+        image: Some("flux-dev:fpkg-12345678"),
+        model: &m,
+    });
+    let label = "    labels:\n      dev.fluxpkg.project: \"/src/hl2rp\"\n";
+    for section in [
+        "\n  \"postgres\":\n",
+        "\n  \"mariadb\":\n",
+        "networks:\n  \"default\":\n",
+        "\n  \"data\":\n",
+        "\n  \"workshop\":\n",
+        "\n  \"sqlite\":\n",
+    ] {
+        assert!(
+            text.contains(&format!("{section}{label}")),
+            "{section:?} is labelled in\n{text}"
+        );
+    }
+    assert!(
+        !text.contains("\"shared\""),
+        "an external volume is not the stack's"
     );
-    assert_eq!(
-        override_file("flux", &[], &[]),
-        "services:\n  flux:\n    volumes:\n      - sqlite:/home/steam/sqlite\nvolumes:\n  sqlite:\n"
+    assert!(text.starts_with(
+        "services:\n  flux:\n    image: \"flux-dev:fpkg-12345678\"\n    build:\n      labels:\n        dev.fluxpkg.flux: \"/src/flux-ce\"\n    labels:\n      dev.fluxpkg.project: \"/src/hl2rp\"\n      dev.fluxpkg.flux: \"/src/flux-ce\"\n      dev.fluxpkg.db: \"postgres\"\n    volumes:\n      - sqlite:/home/steam/sqlite\n"
+    ), "{text}");
+    assert!(text.contains(
+        "      - type: bind\n        source: \"/src/$$HOME/\\\"quoted\\\" dir\"\n        target: \"/home/steam/flux_server/garrysmod/gamemodes/hl2rp/packages/odd\"\n"
+    ), "{text}");
+    assert!(
+        build_override("flux-dev:fpkg-1", Path::new("/src/flux-ce"))
+            .contains("    image: \"flux-dev:fpkg-1\"\n")
     );
 }
 
@@ -653,44 +909,243 @@ fn inspect_output_and_who_owns_a_stack() {
     let network = serde_json::json!({
         "Id": "def",
         "Name": "flux-fpkgdev_default",
+        "Labels": { "com.docker.compose.project": "flux-fpkgdev", "dev.fluxpkg.project": "/src/hl2rp" }
+    });
+    let volume = serde_json::json!({
+        "Name": "flux-fpkgdev_data",
         "Labels": { "com.docker.compose.project": "flux-fpkgdev" }
     });
     let c = Resource::from_inspect(&container);
     let n = Resource::from_inspect(&network);
+    let v = Resource::from_inspect(&volume);
     let state = c.container.clone().unwrap();
     assert!(state.running);
     assert_eq!(state.started_at, "2026-12-03T11:40:12.52429151Z");
     assert_eq!(state.port.as_deref(), Some("27125"));
     assert_eq!(c.service(), Some("flux"));
     assert!(n.container.is_none());
-    assert_eq!(n.labels.len(), 1);
+    assert_eq!((v.id.as_str(), v.project()), ("flux-fpkgdev_data", None));
 
-    assert_eq!(Stack::default().owner(), Owner::Nobody);
-    let ours = Stack {
-        containers: vec![c.clone()],
-        networks: vec![n.clone()],
+    let stack = |containers: Vec<Resource>, networks: Vec<Resource>| Stack {
+        containers,
+        networks,
+        volumes: Vec::new(),
     };
+    assert_eq!(Stack::default().owner(), Owner::Nobody);
+    let only_volumes = Stack {
+        volumes: vec![v.clone()],
+        ..Stack::default()
+    };
+    assert_eq!(only_volumes.owner(), Owner::Nobody);
+    assert_eq!(only_volumes.foreign_volumes().len(), 1);
+    assert!(only_volumes.fpkg_volumes().is_empty());
+    let ours = stack(vec![c.clone()], vec![n.clone()]);
     assert_eq!(ours.owner(), Owner::Fpkg("/src/hl2rp".into()));
     assert_eq!(ours.server().map(|s| s.id.as_str()), Some("abc"));
-    let mut by_hand = c.clone();
+    let mut by_hand = n.clone();
     by_hand.labels.remove(LABEL_PROJECT);
-    let theirs = Stack {
-        containers: vec![by_hand],
-        networks: vec![n.clone()],
-    };
-    assert_eq!(theirs.owner(), Owner::Other);
-    let mut labeled = n.clone();
-    labeled
-        .labels
-        .insert(LABEL_PROJECT.into(), "/src/hl2rp".into());
-    let only_network = Stack {
-        containers: Vec::new(),
-        networks: vec![labeled],
-    };
     assert_eq!(
-        only_network.owner(),
+        stack(vec![c.clone()], vec![by_hand]).owner(),
+        Owner::Other,
+        "one resource without the label makes the stack someone else's"
+    );
+    let mut elsewhere = n.clone();
+    elsewhere
+        .labels
+        .insert(LABEL_PROJECT.into(), "/src/other".into());
+    assert_eq!(
+        stack(vec![c.clone()], vec![elsewhere]).owner(),
+        Owner::Other
+    );
+    assert_eq!(
+        stack(Vec::new(), vec![n.clone()]).owner(),
         Owner::Fpkg("/src/hl2rp".into()),
         "a stack whose server container never came up is known by its network"
     );
-    assert!(only_network.server().is_none());
+    let mut one_off = c.clone();
+    one_off.id = "run".into();
+    one_off
+        .labels
+        .insert("com.docker.compose.oneoff".into(), "True".into());
+    let with_run = stack(vec![one_off.clone(), c.clone()], vec![]);
+    assert_eq!(with_run.server().map(|s| s.id.as_str()), Some("abc"));
+    assert!(stack(vec![one_off], vec![]).server().is_none());
+}
+
+#[cfg(unix)]
+mod console_socket {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    use super::super::console::{self, Console, Outcome, Reading};
+
+    /// A stand-in for the attach endpoint of the Docker API: it answers the request with
+    /// `head`, reads the typed lines, then writes each of `replies` (after a pause when it
+    /// is empty) and closes the connection when `close`.
+    fn docker(
+        head: &'static str,
+        replies: Vec<Vec<u8>>,
+        close: bool,
+    ) -> (tempfile::TempDir, PathBuf, std::thread::JoinHandle<String>) {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("docker.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    return String::new();
+                }
+                seen.extend_from_slice(&chunk[..n]);
+            }
+            let request = String::from_utf8_lossy(&seen).into_owned();
+            s.write_all(head.as_bytes()).unwrap();
+            let mut typed = Vec::new();
+            while typed.iter().filter(|b| **b == b'\n').count() < 2 {
+                let n = s.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    return request;
+                }
+                typed.extend_from_slice(&chunk[..n]);
+            }
+            for reply in replies {
+                if reply.is_empty() {
+                    std::thread::sleep(Duration::from_millis(150));
+                } else {
+                    s.write_all(&reply).unwrap();
+                    s.flush().unwrap();
+                }
+            }
+            if !close {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            format!("{request}{}", String::from_utf8_lossy(&typed))
+        });
+        (t, path, handle)
+    }
+
+    const RAW: &str = "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n";
+    const MUX: &str = "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n";
+
+    fn reading(within: u64, idle: u64) -> Reading {
+        Reading::new(
+            Instant::now(),
+            Duration::from_millis(within),
+            Duration::from_millis(idle),
+        )
+    }
+
+    fn frame(payload: &[u8]) -> Vec<u8> {
+        let mut f = vec![1, 0, 0, 0];
+        f.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        f.extend_from_slice(payload);
+        f
+    }
+
+    #[test]
+    fn a_terminal_echoes_and_answers_before_and_after_the_marker() {
+        let (_t, path, server) = docker(
+            RAW,
+            vec![
+                b"status\r\necho MARK\r\nhostname: x\r\n".to_vec(),
+                b"MA".to_vec(),
+                b"RK \r\n".to_vec(),
+                Vec::new(),
+                b"from a callback\r\n".to_vec(),
+            ],
+            false,
+        );
+        let mut c = Console::attach(path.to_str().unwrap(), "abc").unwrap();
+        assert!(!c.multiplexed);
+        let outcome = c
+            .run(
+                &console::input("status", "MARK"),
+                "MARK",
+                reading(5000, 400),
+            )
+            .unwrap();
+        assert_eq!(outcome, Outcome::Answered);
+        let output = String::from_utf8_lossy(&c.output).into_owned();
+        assert_eq!(
+            console::answer(&output, "status", "MARK", true),
+            ["hostname: x", "from a callback"]
+        );
+        let seen = server.join().unwrap();
+        assert!(
+            seen.starts_with(
+                "POST /containers/abc/attach?stream=1&stdin=1&stdout=1&stderr=1 HTTP/1.1\r\n"
+            ),
+            "{seen}"
+        );
+        assert!(seen.ends_with("\r\n\r\nstatus\necho MARK\n"), "{seen}");
+    }
+
+    #[test]
+    fn a_multiplexed_stream_has_no_echo() {
+        let mut stream = frame(b"status\nhost");
+        stream.extend(frame(b"name: x\nMAR"));
+        stream.extend(frame(b"K\n"));
+        let (first, rest) = stream.split_at(5);
+        let (_t, path, server) = docker(MUX, vec![first.to_vec(), rest.to_vec()], false);
+        let mut c = Console::attach(path.to_str().unwrap(), "abc").unwrap();
+        assert!(c.multiplexed);
+        let outcome = c
+            .run(
+                &console::input("status", "MARK"),
+                "MARK",
+                reading(5000, 200),
+            )
+            .unwrap();
+        assert_eq!(outcome, Outcome::Answered);
+        let output = String::from_utf8_lossy(&c.output).into_owned();
+        assert_eq!(
+            console::answer(&output, "status", "MARK", false),
+            ["status", "hostname: x"]
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_console_that_closes_or_stays_silent() {
+        let (_t, path, server) = docker(RAW, vec![b"status\r\n".to_vec()], true);
+        let mut c = Console::attach(path.to_str().unwrap(), "abc").unwrap();
+        let outcome = c
+            .run(
+                &console::input("status", "MARK"),
+                "MARK",
+                reading(5000, 200),
+            )
+            .unwrap();
+        assert_eq!(outcome, Outcome::Closed);
+        server.join().unwrap();
+
+        let (_t, path, server) = docker(RAW, vec![b"status\r\n".to_vec()], false);
+        let mut c = Console::attach(path.to_str().unwrap(), "abc").unwrap();
+        let started = Instant::now();
+        let outcome = c
+            .run(&console::input("status", "MARK"), "MARK", reading(300, 200))
+            .unwrap();
+        assert_eq!(outcome, Outcome::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_refused_attach() {
+        let (_t, path, server) = docker(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nno such container",
+            Vec::new(),
+            true,
+        );
+        let e = Console::attach(path.to_str().unwrap(), "gone")
+            .err()
+            .unwrap();
+        assert!(e.to_string().contains("404 Not Found"), "{e}");
+        server.join().unwrap();
+    }
 }

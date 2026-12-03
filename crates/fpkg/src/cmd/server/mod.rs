@@ -2,24 +2,28 @@
 //! Docker run by the `docker-compose.yml` of the project's flux checkout, with the
 //! project and its packages mounted from where they resolve on the host.
 //!
-//! Each stack is a Docker Compose project of its own (`--stack`), so that several run side
-//! by side. fpkg labels the server container and the network of a stack it starts with
-//! the project directory, and never stops, replaces or types into a stack without that
-//! label: a stack started by hand stays as it is.
+//! Each stack is a Docker Compose project of its own (`--stack`), named after the project
+//! and its directory unless it is named, so that several run side by side. fpkg labels
+//! every container, network and volume of a stack it starts with the project directory,
+//! and never stops, replaces, types into or deletes what lacks that label: a stack
+//! started by hand stays as it is, and so do volumes fpkg did not create.
 
 mod console;
+mod docker;
 mod report;
+mod signals;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow};
+use clap::ValueEnum;
 use fpkg_core::config::Config;
 use fpkg_core::project::{self, Marker, PACKAGES_DIR, Project, ProjectError};
 use fpkg_core::spec::Env;
@@ -27,8 +31,9 @@ use serde_json::{Value, json};
 
 use super::{Ctx, exit, exit_silent};
 use crate::output::table;
-use crate::{EXIT_FAILURE, EXIT_HUMAN, ServerCmd, ServerStack, ServerStart};
+use crate::{Database, EXIT_FAILURE, EXIT_HUMAN, ServerCmd, ServerStack, ServerStart};
 
+use docker::{ComposeModel, Kind, METADATA, Owner, Published, REMOVAL, Resource, Stack};
 use report::{Boot, Report};
 
 /// The compose file of a flux checkout, and the override Compose merges in after it.
@@ -36,24 +41,34 @@ const COMPOSE_FILE: &str = "docker-compose.yml";
 const COMPOSE_OVERRIDE: &str = "docker-compose.override.yml";
 /// The service of the server in the compose file.
 const SERVICE: &str = "flux";
-/// The databases, the first being the default. The others are profiles of the compose file.
-pub const DATABASES: [&str; 3] = ["sqlite", "postgres", "mariadb"];
-/// The port on the host unless one is set, so that a stack does not take 27015, where a
-/// server started by hand is.
+/// The image of the server when the compose file names none, and the repository of the
+/// image fpkg builds for each checkout.
+const DEFAULT_IMAGE: &str = "flux-dev";
+/// The first port on the host that a stack takes unless one is set, so that a stack does
+/// not take 27015, where a server started by hand is, and how many ports from it fpkg
+/// tries.
 pub const DEFAULT_PORT: u16 = 27115;
+const PORT_RANGE: u16 = 100;
 /// Where the gamemodes are in the container.
 const GAMEMODES: &str = "/home/steam/flux_server/garrysmod/gamemodes";
 /// How long Flux has to be quiet after the boot line before the boot counts as done.
 const SETTLE: Duration = Duration::from_secs(5);
+/// The exit code after Ctrl+C or SIGTERM, as a shell gives it.
+const EXIT_INTERRUPTED: u8 = 130;
+/// The name of the Compose project of `fpkg server build`, which only labels the image.
+const BUILD_STACK: &str = "fpkg-build";
 
-/// The labels fpkg puts on the server container (all three) and the network (the first)
-/// of a stack it starts.
+/// The labels fpkg puts on what it creates: the project directory on every container,
+/// network and volume of a stack, the flux checkout and the database on the server
+/// container, and the flux checkout on the image it builds.
 pub const LABEL_PROJECT: &str = "dev.fluxpkg.project";
 pub const LABEL_FLUX: &str = "dev.fluxpkg.flux";
 pub const LABEL_DB: &str = "dev.fluxpkg.db";
-/// The labels of Docker Compose that name the project and the service of a resource.
+/// The labels of Docker Compose that name the project and the service of a resource, and
+/// mark a container that `docker compose run` made.
 const COMPOSE_PROJECT: &str = "com.docker.compose.project";
 const COMPOSE_SERVICE: &str = "com.docker.compose.service";
+const COMPOSE_ONEOFF: &str = "com.docker.compose.oneoff";
 
 /// The variables of the compose file that fpkg sets from the project and its settings.
 /// One that a setting leaves unset is taken out of the environment of Compose, so that
@@ -72,28 +87,78 @@ pub const COMPOSE_VARIABLES: [&str; 8] = [
     "FLUX_WORKSHOP_COLLECTION",
 ];
 
+/// The variables of the `flux-server` script, which fpkg does not read, with what takes
+/// their place. Each that is set is named in a warning.
+pub const IGNORED_VARIABLES: [(&str, &str); 10] = [
+    ("FLUX_SERVER_PROJECT", "--stack <name> or FPKG_SERVER_STACK"),
+    ("FLUX_CE", "--flux <dir>, or fpkg link <dir> in the project"),
+    ("FLUX_PORT", "--port <port> or FPKG_SERVER_PORT"),
+    ("FLUX_MAP", "--map <map> or FPKG_SERVER_MAP"),
+    ("FLUX_ENV", "fpkg --env <env> or FPKG_SERVER_ENV"),
+    (
+        "FLUX_WORKSHOP_COLLECTION",
+        "--workshop-collection <id> or FPKG_SERVER_WORKSHOP_COLLECTION",
+    ),
+    (
+        "FLUX_PROJECT",
+        "the gamemode is the project's; --project <dir> names it",
+    ),
+    (
+        "FLUX_SCHEMA",
+        "the gamemode is the project's; --project <dir> names it",
+    ),
+    ("FLUX_PROJECT_PATH", "--project <dir>"),
+    ("FLUX_SCHEMA_PATH", "--project <dir>"),
+];
+
 pub fn run(ctx: &Ctx, action: ServerCmd) -> Result<()> {
+    if ctx.server_flag.is_some() {
+        ctx.out.warn(
+            "--server names the Garry's Mod server folder of install and the tasks, which fpkg server does not use",
+        );
+    }
+    if !matches!(action, ServerCmd::List) {
+        warn_ignored(ctx);
+    }
     match action {
         ServerCmd::Up { start } => up(ctx, &start, false),
         ServerCmd::Check { start } => up(ctx, &start, true),
+        ServerCmd::Config { start } => config(ctx, &start),
         ServerCmd::Wait { stack, timeout } => {
-            let stack = locate(ctx, &stack)?;
-            status(wait(ctx, &stack, timeout)?)
+            let (t, s) = read_target(ctx, &stack)?;
+            status(wait(ctx, &t.name, &s, timeout, None)?)
         }
-        ServerCmd::Errors { stack } => errors(ctx, &locate(ctx, &stack)?),
+        ServerCmd::Errors { stack } => {
+            let (t, s) = read_target(ctx, &stack)?;
+            errors(ctx, &t.name, &s)
+        }
         ServerCmd::Logs {
             stack,
             follow,
             args,
-        } => logs(ctx, &locate(ctx, &stack)?, follow, &args),
+        } => {
+            let (t, s) = read_target(ctx, &stack)?;
+            logs(ctx, &t.name, &s, follow, &args)
+        }
         ServerCmd::Console {
             stack,
             idle,
             command,
-        } => console(ctx, &locate(ctx, &stack)?, idle, &command),
-        ServerCmd::Down { stack, volumes } => down(ctx, &locate(ctx, &stack)?, volumes),
+        } => console(ctx, &target(ctx, &stack)?, idle, &command),
+        ServerCmd::Down { stack, volumes } => down(ctx, &target(ctx, &stack)?, volumes),
         ServerCmd::Build { flux, args } => build(ctx, flux.as_deref(), &args),
         ServerCmd::List => list(ctx),
+    }
+}
+
+/// Warns of each variable of the `flux-server` script that is set.
+fn warn_ignored(ctx: &Ctx) {
+    for (name, instead) in IGNORED_VARIABLES {
+        if std::env::var_os(name).is_some() {
+            ctx.out.warn(&format!(
+                "{name} is set, and fpkg server does not read it: {instead}"
+            ));
+        }
     }
 }
 
@@ -106,14 +171,15 @@ fn status(code: u8) -> Result<()> {
     }
 }
 
-/// What the settings of a stack are.
+/// What the settings of a stack are. `port` is `None` when no flag or setting gives one,
+/// and `up` chooses it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub stack: String,
-    pub port: u16,
+    pub port: Option<u16>,
     pub map: Option<String>,
     pub workshop_collection: Option<String>,
-    pub db: String,
+    pub db: Database,
     pub env: Env,
 }
 
@@ -123,28 +189,32 @@ impl Settings {
         start: &ServerStart,
         env_flag: Option<Env>,
         config: &Config,
-        project_id: &str,
+        project: &Project,
     ) -> Result<Settings> {
         let server = &config.server;
-        let stack = stack_name(start.stack.stack.as_deref(), config, Some(project_id))?;
-        let port = start.port.or(server.port).unwrap_or(DEFAULT_PORT);
-        if port == 0 {
-            return Err(exit(EXIT_HUMAN, "the port of the server cannot be 0"));
-        }
-        let db = start
-            .db
-            .clone()
-            .or_else(|| server.db.clone())
-            .unwrap_or_else(|| DATABASES[0].to_string());
-        if !DATABASES.contains(&db.as_str()) {
-            return Err(exit(
-                EXIT_HUMAN,
-                format!(
-                    "[server] db is '{db}'; the database is one of {}",
-                    DATABASES.join(", ")
-                ),
-            ));
-        }
+        let stack = stack_name(start.stack.stack.as_deref(), config, Some(project))?;
+        let port = match start.port {
+            Some(0) => return Err(exit(EXIT_HUMAN, "the port of the server cannot be 0")),
+            Some(port) => Some(port),
+            None => server.port.as_deref().map(configured_port).transpose()?,
+        };
+        let db = match (start.db, &server.db) {
+            (Some(db), _) => db,
+            (None, Some(name)) => Database::from_str(name.trim(), true).map_err(|_| {
+                let names: Vec<&str> = Database::value_variants()
+                    .iter()
+                    .map(|d| d.as_str())
+                    .collect();
+                exit(
+                    EXIT_HUMAN,
+                    format!(
+                        "[server] db is '{name}'; the database is one of {}",
+                        names.join(", ")
+                    ),
+                )
+            })?,
+            (None, None) => Database::Sqlite,
+        };
         let env = match (env_flag, &server.env) {
             (Some(env), _) => env,
             (None, Some(name)) => name
@@ -166,16 +236,34 @@ impl Settings {
     }
 }
 
-/// The stack: `--stack`, else `[server] stack`, else `fpkg-<project id>`.
-pub fn stack_name(flag: Option<&str>, config: &Config, project_id: Option<&str>) -> Result<String> {
-    let name = match (flag, &config.server.stack, project_id) {
+/// The port of `[server] port` or `FPKG_SERVER_PORT`.
+fn configured_port(text: &str) -> Result<u16> {
+    text.trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|p| *p != 0)
+        .ok_or_else(|| {
+            exit(
+                EXIT_HUMAN,
+                format!("[server] port (or FPKG_SERVER_PORT) is '{text}', which is not a port from 1 to 65535"),
+            )
+        })
+}
+
+/// The stack: `--stack`, else `[server] stack`, else the default of a gamemode project.
+pub fn stack_name(
+    flag: Option<&str>,
+    config: &Config,
+    project: Option<&Project>,
+) -> Result<String> {
+    let name = match (flag, &config.server.stack, project.filter(|p| p.gamemode)) {
         (Some(name), _, _) => name.to_string(),
         (None, Some(name), _) => name.clone(),
-        (None, None, Some(id)) => default_stack(id),
+        (None, None, Some(p)) => default_stack(&p.id, &p.root),
         (None, None, None) => {
             return Err(exit(
                 EXIT_HUMAN,
-                "no project here to name the stack after: run it in the project, pass --project <dir>, or name the stack with --stack",
+                "no gamemode project here to name the stack after: run it in the project, pass --project <dir>, or name the stack with --stack",
             ));
         }
     };
@@ -188,8 +276,10 @@ pub fn stack_name(flag: Option<&str>, config: &Config, project_id: Option<&str>)
     Ok(name)
 }
 
-/// `fpkg-<id>`, with what a Compose project name cannot have replaced.
-pub fn default_stack(id: &str) -> String {
+/// `fpkg-<id>-<hash>`: the id with what a Compose project name cannot have replaced, and
+/// the first 8 hexadecimal digits of the SHA-256 of the project directory, so that each
+/// checkout of a project has a stack of its own.
+pub fn default_stack(id: &str, root: &Path) -> String {
     let id: String = id
         .chars()
         .map(|c| c.to_ascii_lowercase())
@@ -201,7 +291,14 @@ pub fn default_stack(id: &str) -> String {
             }
         })
         .collect();
-    format!("fpkg-{id}")
+    format!("fpkg-{id}-{}", short_hash(root))
+}
+
+/// The first 8 hexadecimal digits of the SHA-256 of a path.
+fn short_hash(path: &Path) -> String {
+    let mut hash = fpkg_core::sha256_hex(path.as_os_str().as_encoded_bytes());
+    hash.truncate(8);
+    hash
 }
 
 /// What keeps `name` from being a Compose project name: lowercase letters, digits, dashes
@@ -222,26 +319,85 @@ pub fn stack_problem(name: &str) -> Option<&'static str> {
     None
 }
 
-/// The stack a command that reads or stops it works on. A stack that is named needs no
-/// project.
-fn locate(ctx: &Ctx, flag: &ServerStack) -> Result<String> {
+/// The stack a command other than `up` works on.
+struct Target {
+    name: String,
+    /// Whether `--stack` named it.
+    explicit: bool,
+    /// The project here, if there is one.
+    project: Option<Project>,
+}
+
+/// Whether a project error is only that there is no project here.
+fn no_project(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<ProjectError>()
+        .is_some_and(|pe| matches!(pe, ProjectError::NotFound(_)))
+}
+
+/// The stack a command that reads, stops or types into it works on. A stack that is named
+/// needs no project.
+fn target(ctx: &Ctx, flag: &ServerStack) -> Result<Target> {
     let project = match ctx.project() {
         Ok(p) => Some(p),
-        Err(e)
-            if ctx.project_flag.is_none()
-                && e.downcast_ref::<ProjectError>()
-                    .is_some_and(|pe| matches!(pe, ProjectError::NotFound(_))) =>
-        {
-            None
-        }
+        Err(e) if ctx.project_flag.is_none() && no_project(&e) => None,
         Err(e) => return Err(e),
     };
     let config = ctx.config(project.as_ref())?;
-    stack_name(
-        flag.stack.as_deref(),
-        &config,
-        project.as_ref().map(|p| p.id.as_str()),
-    )
+    let name = stack_name(flag.stack.as_deref(), &config, project.as_ref())?;
+    Ok(Target {
+        name,
+        explicit: flag.stack.is_some(),
+        project,
+    })
+}
+
+/// The stack of a reading command, after a line that names the project it runs.
+fn read_target(ctx: &Ctx, flag: &ServerStack) -> Result<(Target, Stack)> {
+    let t = target(ctx, flag)?;
+    let stack = Stack::of(ctx, &t.name)?;
+    match stack.owner() {
+        Owner::Fpkg(root) => {
+            let here = t.project.as_ref().map(|p| p.root.as_path());
+            if here.is_some_and(|h| h != root) {
+                ctx.out.warn(&format!(
+                    "the stack {} runs {}, not this project ({})",
+                    t.name,
+                    root.display(),
+                    here.unwrap_or(&root).display()
+                ));
+            } else {
+                ctx.out
+                    .note(&format!("the stack {} runs {}", t.name, root.display()));
+            }
+        }
+        Owner::Other => ctx.out.note(&format!(
+            "the stack {} was not started by fpkg server",
+            t.name
+        )),
+        Owner::Nobody => {}
+    }
+    Ok((t, stack))
+}
+
+/// Refuses to act on a stack of another checkout unless `--stack` named it.
+fn guard_checkout(t: &Target, root: &Path, what: &str) -> Result<()> {
+    let here = t.project.as_ref().map(|p| p.root.as_path());
+    if t.explicit || here == Some(root) {
+        return Ok(());
+    }
+    let place = match here {
+        Some(h) => format!("not this project ({})", h.display()),
+        None => "and there is no project here".to_string(),
+    };
+    Err(exit(
+        EXIT_HUMAN,
+        format!(
+            "the stack {} runs {}, {place}: pass --stack {} to {what} anyway",
+            t.name,
+            root.display(),
+            t.name
+        ),
+    ))
 }
 
 /// The project, which has to be a gamemode.
@@ -379,45 +535,114 @@ fn quoted(s: &str) -> String {
         .replace('$', "$$")
 }
 
+/// What the override of a stack holds.
+pub struct Overlay<'a> {
+    /// The gamemode, and the project directory that labels everything.
+    pub gamemode: &'a str,
+    pub root: &'a Path,
+    pub flux: &'a Path,
+    pub db: Database,
+    pub mounts: &'a [Mount],
+    /// The image the server runs, when fpkg builds one for the checkout.
+    pub image: Option<&'a str>,
+    /// The services, networks and volumes of the compose files, which all get the label.
+    pub model: &'a ComposeModel,
+}
+
 /// The override that fpkg gives Compose after the compose files of the checkout: the
-/// labels of the stack, the SQLite database in a volume of the stack instead of the
-/// `docker/sqlite` folder of the checkout, and every package of `mounts` at its place.
-pub fn override_file(gamemode: &str, mounts: &[Mount], labels: &[(&str, String)]) -> String {
+/// image of the checkout, the labels of every service, network and volume, the SQLite
+/// database in a volume of the stack instead of the `docker/sqlite` folder of the
+/// checkout, and every package of `mounts` at its place.
+pub fn override_file(o: &Overlay) -> String {
+    let root = quoted(&o.root.to_string_lossy());
+    let flux = quoted(&o.flux.to_string_lossy());
     let mut s = String::from("services:\n  flux:\n");
-    if !labels.is_empty() {
-        s.push_str("    labels:\n");
-        for (key, value) in labels {
-            s.push_str(&format!("      {key}: {}\n", quoted(value)));
-        }
+    if let Some(image) = o.image {
+        s.push_str(&format!(
+            "    image: {}\n    build:\n      labels:\n        {LABEL_FLUX}: {flux}\n",
+            quoted(image)
+        ));
     }
+    s.push_str(&format!(
+        "    labels:\n      {LABEL_PROJECT}: {root}\n      {LABEL_FLUX}: {flux}\n      {LABEL_DB}: {}\n",
+        quoted(o.db.as_str())
+    ));
     s.push_str("    volumes:\n      - sqlite:/home/steam/sqlite\n");
-    for m in mounts {
+    for m in o.mounts {
         s.push_str(&format!(
             "      - type: bind\n        source: {}\n        target: {}\n",
             quoted(&m.source.to_string_lossy()),
-            quoted(&format!("{GAMEMODES}/{gamemode}/{PACKAGES_DIR}/{}", m.id))
+            quoted(&format!(
+                "{GAMEMODES}/{}/{PACKAGES_DIR}/{}",
+                o.gamemode, m.id
+            ))
         ));
     }
-    if let Some((key, value)) = labels.iter().find(|(k, _)| *k == LABEL_PROJECT) {
+    for name in o.model.services.keys().filter(|n| *n != SERVICE) {
         s.push_str(&format!(
-            "networks:\n  default:\n    labels:\n      {key}: {}\n",
-            quoted(value)
+            "  {}:\n    labels:\n      {LABEL_PROJECT}: {root}\n",
+            quoted(name)
         ));
     }
-    s.push_str("volumes:\n  sqlite:\n");
+    let mut networks: BTreeSet<&str> = o.model.networks.iter().map(String::as_str).collect();
+    networks.insert("default");
+    s.push_str("networks:\n");
+    for name in networks {
+        s.push_str(&format!(
+            "  {}:\n    labels:\n      {LABEL_PROJECT}: {root}\n",
+            quoted(name)
+        ));
+    }
+    let mut volumes: BTreeSet<&str> = o.model.volumes.iter().map(String::as_str).collect();
+    volumes.insert("sqlite");
+    s.push_str("volumes:\n");
+    for name in volumes {
+        s.push_str(&format!(
+            "  {}:\n    labels:\n      {LABEL_PROJECT}: {root}\n",
+            quoted(name)
+        ));
+    }
     s
+}
+
+/// The override of `fpkg server build`: the image of the checkout, labelled with it.
+pub fn build_override(image: &str, flux: &Path) -> String {
+    format!(
+        "services:\n  flux:\n    image: {}\n    build:\n      labels:\n        {LABEL_FLUX}: {}\n",
+        quoted(image),
+        quoted(&flux.to_string_lossy())
+    )
+}
+
+/// The image fpkg builds for the checkout `flux`: the repository of the image the compose
+/// file names (`flux-dev`), tagged `fpkg-` and the first 8 hexadecimal digits of the
+/// SHA-256 of the checkout directory. Each checkout runs the image of its own Dockerfile
+/// and entry point, and the image of the compose file stays as it is.
+pub fn image_tag(named: Option<&str>, flux: &Path) -> String {
+    let named = named.unwrap_or(DEFAULT_IMAGE);
+    let named = named.split('@').next().unwrap_or(named);
+    let repository = match named.rsplit_once(':') {
+        Some((repository, tag)) if !tag.contains('/') => repository,
+        _ => named,
+    };
+    format!("{repository}:fpkg-{}", short_hash(flux))
 }
 
 /// The variables of the compose file for the project at `root` with the gamemode `id`:
 /// each with its value, or `None` to take it out of the environment.
-pub fn compose_env(id: &str, root: &Path, s: &Settings) -> Vec<(&'static str, Option<String>)> {
+pub fn compose_env(
+    id: &str,
+    root: &Path,
+    s: &Settings,
+    port: u16,
+) -> Vec<(&'static str, Option<String>)> {
     let root = root.to_string_lossy().into_owned();
     vec![
         ("FLUX_PROJECT", Some(id.to_string())),
         ("FLUX_PROJECT_PATH", Some(root.clone())),
         ("FLUX_SCHEMA", Some(id.to_string())),
         ("FLUX_SCHEMA_PATH", Some(root)),
-        ("FLUX_PORT", Some(s.port.to_string())),
+        ("FLUX_PORT", Some(port.to_string())),
         ("FLUX_ENV", Some(s.env.as_str().to_string())),
         ("FLUX_MAP", s.map.clone()),
         ("FLUX_WORKSHOP_COLLECTION", s.workshop_collection.clone()),
@@ -425,8 +650,8 @@ pub fn compose_env(id: &str, root: &Path, s: &Settings) -> Vec<(&'static str, Op
 }
 
 /// The arguments of `docker compose` before its command, with the compose files of the
-/// checkout `flux` and the override on standard input.
-pub fn compose_args(stack: &str, flux: &Path, progress: &str) -> Vec<String> {
+/// checkout `flux` and, with `overlay`, the override on standard input.
+pub fn compose_args(stack: &str, flux: &Path, progress: &str, overlay: bool) -> Vec<String> {
     let mut args = vec![
         "compose".to_string(),
         "--progress".into(),
@@ -443,208 +668,308 @@ pub fn compose_args(stack: &str, flux: &Path, progress: &str) -> Vec<String> {
         args.push("-f".into());
         args.push(local.to_string_lossy().into_owned());
     }
-    args.push("-f".into());
-    args.push("-".into());
+    if overlay {
+        args.push("-f".into());
+        args.push("-".into());
+    }
     args
 }
 
 /// The arguments of `docker compose up` that start the stack on `db`.
-pub fn up_args(db: &str) -> Vec<String> {
+pub fn up_args(db: Database) -> Vec<String> {
     let mut args = Vec::new();
-    if db != DATABASES[0] {
+    if db != Database::Sqlite {
         args.push("--profile".to_string());
-        args.push(db.to_string());
+        args.push(db.as_str().to_string());
     }
     args.push("up".into());
     args.push("-d".into());
     args
 }
 
-/// `docker` with `args`, printed under `-v`.
-fn docker(ctx: &Ctx, args: &[String]) -> Command {
-    ctx.out.verbose(&format!("docker {}", args.join(" ")));
-    let mut c = Command::new("docker");
-    c.args(args);
-    c
+/// `docker compose` for the stack `stack` of the checkout `flux`, with the variables
+/// `env` set or taken out and `COMPOSE_PROFILES` set empty, so that neither the shell nor
+/// the `.env` file of the checkout adds a profile to the one `--db` picks.
+struct Compose<'a> {
+    stack: &'a str,
+    flux: &'a Path,
+    env: &'a [(&'a str, Option<String>)],
 }
 
-/// Why `docker` could not be run.
-fn spawn_error(e: std::io::Error) -> anyhow::Error {
-    if e.kind() == std::io::ErrorKind::NotFound {
-        exit(
-            EXIT_FAILURE,
-            "docker is not installed, or not in PATH: the development server runs in Docker",
-        )
-    } else {
-        anyhow!("running docker: {e}")
-    }
-}
-
-/// Runs `docker` with `args` and returns its standard output; a failure is an error with
-/// what it wrote to standard error.
-fn docker_output(ctx: &Ctx, args: &[&str]) -> Result<String> {
-    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let out = docker(ctx, &args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(spawn_error)?;
-    if !out.status.success() {
-        return Err(anyhow!(
-            "docker {} failed: {}",
-            args.first().map(String::as_str).unwrap_or_default(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// `docker` with its standard output and standard error in one pipe, as a terminal would
-/// show them.
-fn spawn_merged(mut command: Command) -> Result<(Child, std::io::PipeReader)> {
-    let (reader, writer) = std::io::pipe()?;
-    command
-        .stdin(Stdio::null())
-        .stdout(writer.try_clone()?)
-        .stderr(writer);
-    let child = command.spawn().map_err(spawn_error)?;
-    drop(command);
-    Ok((child, reader))
-}
-
-/// A container or a network of a stack, as `docker inspect` describes it.
-#[derive(Clone, Debug, Default)]
-pub struct Resource {
-    pub id: String,
-    pub labels: BTreeMap<String, String>,
-    /// For a container: whether it runs, when it started, its state and the host port of
-    /// the server.
-    pub container: Option<ContainerState>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ContainerState {
-    pub running: bool,
-    pub started_at: String,
-    pub status: String,
-    pub port: Option<String>,
-}
-
-impl Resource {
-    /// One entry of the array `docker inspect` prints, a container or a network.
-    pub fn from_inspect(v: &Value) -> Resource {
-        let labels_of = |v: &Value| -> BTreeMap<String, String> {
-            v.as_object()
-                .map(|m| {
-                    m.iter()
-                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-        let state = &v["State"];
-        let container = state.is_object().then(|| ContainerState {
-            running: state["Running"].as_bool().unwrap_or(false),
-            started_at: text(&state["StartedAt"]),
-            status: text(&state["Status"]),
-            port: v["HostConfig"]["PortBindings"]
-                .as_object()
-                .and_then(|m| m.values().find_map(|b| b[0]["HostPort"].as_str()))
-                .map(str::to_string),
-        });
-        let labels = if container.is_some() {
-            labels_of(&v["Config"]["Labels"])
-        } else {
-            labels_of(&v["Labels"])
-        };
-        Resource {
-            id: text(&v["Id"]),
-            labels,
-            container,
+impl Compose<'_> {
+    fn command(
+        &self,
+        ctx: &Ctx,
+        args: &[String],
+        progress: &str,
+        overlay: bool,
+    ) -> std::process::Command {
+        let mut all = compose_args(self.stack, self.flux, progress, overlay);
+        all.extend(args.iter().cloned());
+        let mut c = docker::command(ctx, &all);
+        c.current_dir(self.flux).env("COMPOSE_PROFILES", "");
+        for (key, value) in self.env {
+            match value {
+                Some(v) => c.env(key, v),
+                None => c.env_remove(key),
+            };
         }
+        c
     }
 
-    fn service(&self) -> Option<&str> {
-        self.labels.get(COMPOSE_SERVICE).map(String::as_str)
+    /// Runs `docker compose` with the override `overlay` on standard input, until it is
+    /// done. Its output goes to standard error, so that standard output keeps only what
+    /// fpkg reports, unless `to_stdout`.
+    fn run(
+        &self,
+        ctx: &Ctx,
+        overlay: &str,
+        args: &[String],
+        progress: &str,
+        to_stdout: bool,
+    ) -> Result<()> {
+        let mut c = self.command(ctx, args, progress, true);
+        c.stdin(Stdio::piped());
+        if !to_stdout {
+            c.stdout(Stdio::from(std::io::stderr()));
+        }
+        ctx.out.verbose(&format!("override:\n{overlay}"));
+        let mut child = c.spawn().map_err(docker::spawn_error)?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(overlay.as_bytes())?;
+        }
+        let code = docker::wait_interruptible(&mut child)?;
+        if !code.success() {
+            let what = args
+                .iter()
+                .find(|a| !a.starts_with('-') && Database::from_str(a, false).is_err())
+                .map_or("", String::as_str);
+            return Err(exit(
+                EXIT_FAILURE,
+                format!(
+                    "docker compose {what} failed ({})",
+                    docker::status_text(code)
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The services, networks and volumes the compose files define, with every profile,
+    /// as Compose resolves them.
+    fn model(&self, ctx: &Ctx) -> Result<ComposeModel> {
+        let args: Vec<String> = ["--profile", "*", "config", "--format", "json"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let mut c = self.command(ctx, &args, "quiet", false);
+        c.stdin(Stdio::null());
+        let out = docker::run_command(c, "compose config", METADATA)?;
+        if !out.status.success() {
+            return Err(docker::failed("compose config", &out));
+        }
+        let v: Value = serde_json::from_slice(&out.stdout)
+            .map_err(|e| anyhow!("docker compose config printed what fpkg cannot read: {e}"))?;
+        let model = ComposeModel::parse(&v);
+        if !model.services.contains_key(SERVICE) {
+            return Err(exit(
+                EXIT_HUMAN,
+                format!(
+                    "the compose files of {} have no service {SERVICE}, which runs the server",
+                    self.flux.display()
+                ),
+            ));
+        }
+        Ok(model)
     }
 }
 
-/// Who started a stack.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Owner {
-    /// Nothing of it exists but volumes.
-    Nobody,
-    /// fpkg, for the project at this directory.
-    Fpkg(PathBuf),
-    /// Someone else: none of its containers and networks has fpkg's label.
-    Other,
+/// Everything `up`, `check` and `config` work out before they touch Docker's state.
+struct Plan {
+    project: Project,
+    settings: Settings,
+    flux: PathBuf,
+    mounts: Vec<Mount>,
+    stack: Stack,
+    port: u16,
+    model: ComposeModel,
+    image: Option<String>,
 }
 
-/// The containers and networks of a stack.
-#[derive(Debug, Default)]
-pub struct Stack {
-    pub containers: Vec<Resource>,
-    pub networks: Vec<Resource>,
-}
-
-impl Stack {
-    fn of(ctx: &Ctx, name: &str) -> Result<Stack> {
-        let filter = format!("label={COMPOSE_PROJECT}={name}");
-        let containers =
-            docker_output(ctx, &["ps", "-a", "-q", "--no-trunc", "--filter", &filter])?;
-        let networks = docker_output(
-            ctx,
-            &["network", "ls", "-q", "--no-trunc", "--filter", &filter],
-        )?;
-        let containers: Vec<&str> = containers.split_whitespace().collect();
-        let networks: Vec<&str> = networks.split_whitespace().collect();
-        Ok(Stack {
-            containers: inspect(ctx, "container", &containers)?,
-            networks: inspect(ctx, "network", &networks)?,
+impl Plan {
+    fn new(ctx: &Ctx, start: &ServerStart) -> Result<Plan> {
+        let project = gamemode_project(ctx)?;
+        let config = ctx.config(Some(&project))?;
+        let settings = Settings::resolve(start, ctx.env_flag, &config, &project)?;
+        let flux = flux_checkout(Some(&project), start.flux.as_deref())?;
+        let mounts = package_mounts(&project)?;
+        let stack = Stack::of(ctx, &settings.stack)?;
+        let port = choose_port(ctx, &settings, &stack)?;
+        let env = compose_env(&project.id, &project.root, &settings, port);
+        let model = Compose {
+            stack: &settings.stack,
+            flux: &flux,
+            env: &env,
+        }
+        .model(ctx)?;
+        let image = model
+            .services
+            .get(SERVICE)
+            .filter(|s| s.build.is_some())
+            .map(|s| image_tag(s.image.as_deref(), &flux));
+        Ok(Plan {
+            project,
+            settings,
+            flux,
+            mounts,
+            stack,
+            port,
+            model,
+            image,
         })
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.containers.is_empty() && self.networks.is_empty()
+    fn env(&self) -> Vec<(&'static str, Option<String>)> {
+        compose_env(
+            &self.project.id,
+            &self.project.root,
+            &self.settings,
+            self.port,
+        )
     }
 
-    pub fn owner(&self) -> Owner {
-        if self.is_empty() {
-            return Owner::Nobody;
+    /// Runs `docker compose` for the stack with the override.
+    fn compose(&self, ctx: &Ctx, args: &[String], progress: &str, to_stdout: bool) -> Result<()> {
+        let env = self.env();
+        Compose {
+            stack: &self.settings.stack,
+            flux: &self.flux,
+            env: &env,
         }
-        self.containers
-            .iter()
-            .chain(&self.networks)
-            .find_map(|r| r.labels.get(LABEL_PROJECT))
-            .map_or(Owner::Other, |p| Owner::Fpkg(PathBuf::from(p)))
+        .run(ctx, &self.overlay(), args, progress, to_stdout)
     }
 
-    /// The server container.
-    pub fn server(&self) -> Option<&Resource> {
-        self.containers
-            .iter()
-            .find(|c| c.service() == Some(SERVICE))
+    fn overlay(&self) -> String {
+        override_file(&Overlay {
+            gamemode: &self.project.id,
+            root: &self.project.root,
+            flux: &self.flux,
+            db: self.settings.db,
+            mounts: &self.mounts,
+            image: self.image.as_deref(),
+            model: &self.model,
+        })
     }
 }
 
-/// `docker inspect` of the resources of a type with the ids `ids`; one that is gone in the
-/// meantime is left out.
-fn inspect(ctx: &Ctx, kind: &str, ids: &[&str]) -> Result<Vec<Resource>> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
+/// The port of the stack: the one set, which no other stack may publish, else the one the
+/// stack had, else the first from `DEFAULT_PORT` that no running container publishes, so
+/// that stacks with default settings run side by side.
+fn choose_port(ctx: &Ctx, settings: &Settings, stack: &Stack) -> Result<u16> {
+    let published = docker::published_ports(ctx)?;
+    let previous = stack
+        .server()
+        .and_then(|s| s.container.as_ref()?.port.as_deref()?.parse::<u16>().ok());
+    pick_port(&settings.stack, settings.port, previous, &published)
+}
+
+/// `choose_port` from what Docker said.
+pub fn pick_port(
+    stack: &str,
+    set: Option<u16>,
+    previous: Option<u16>,
+    published: &[Published],
+) -> Result<u16> {
+    let held = |port: u16| {
+        published
+            .iter()
+            .find(|p| p.port == port && p.stack.as_deref() != Some(stack))
+    };
+    if let Some(port) = set {
+        return match held(port) {
+            Some(p) => Err(exit(
+                EXIT_HUMAN,
+                format!(
+                    "port {port} is published by {}: choose another --port",
+                    holder(p)
+                ),
+            )),
+            None => Ok(port),
+        };
     }
-    let mut args: Vec<String> = vec!["inspect".into(), "--type".into(), kind.into()];
-    args.extend(ids.iter().map(|s| s.to_string()));
-    let out = docker(ctx, &args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(spawn_error)?;
-    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Array(Vec::new()));
-    Ok(parsed
-        .as_array()
-        .map(|a| a.iter().map(Resource::from_inspect).collect())
-        .unwrap_or_default())
+    previous
+        .into_iter()
+        .chain(DEFAULT_PORT..DEFAULT_PORT.saturating_add(PORT_RANGE))
+        .find(|port| held(*port).is_none())
+        .ok_or_else(|| {
+            exit(
+                EXIT_FAILURE,
+                format!(
+                    "containers publish every port from {DEFAULT_PORT} to {}: choose one with --port",
+                    DEFAULT_PORT.saturating_add(PORT_RANGE - 1)
+                ),
+            )
+        })
+}
+
+/// `the stack <name> (container <name>)`, or `the container <name>`.
+fn holder(p: &Published) -> String {
+    match &p.stack {
+        Some(stack) => format!("the stack {stack} (container {})", p.container),
+        None => format!("the container {}", p.container),
+    }
+}
+
+/// Refuses a stack that `up` must not replace: one fpkg did not start, one that runs
+/// another checkout, and one with volumes that fpkg did not create or created for another
+/// checkout, which `up` would take over.
+fn claim(name: &str, root: &Path, stack: &Stack) -> Result<()> {
+    match stack.owner() {
+        Owner::Other => return Err(not_ours(name)),
+        Owner::Fpkg(other) if other != root => {
+            return Err(exit(
+                EXIT_HUMAN,
+                format!(
+                    "the stack {name} runs {}, which is another checkout: choose another --stack",
+                    other.display()
+                ),
+            ));
+        }
+        _ => {}
+    }
+    let foreign = names(&stack.foreign_volumes());
+    if !foreign.is_empty() {
+        return Err(exit(
+            EXIT_HUMAN,
+            format!(
+                "the stack {name} has volumes that fpkg server did not create (flux-server or docker compose did): {foreign}. fpkg server does not take them over: to start {name} afresh, remove them with docker volume rm {foreign}, and what they hold is lost; to keep them, choose another --stack"
+            ),
+        ));
+    }
+    if let Some(other) = stack
+        .fpkg_volumes()
+        .iter()
+        .filter_map(|v| v.project())
+        .find(|p| p != root)
+    {
+        return Err(exit(
+            EXIT_HUMAN,
+            format!(
+                "the volumes of the stack {name} were created for {}, which is another checkout: choose another --stack",
+                other.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The ids of resources, joined by spaces.
+fn names(resources: &[&Resource]) -> String {
+    resources
+        .iter()
+        .map(|r| r.id.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The error for a stack that fpkg did not start.
@@ -658,15 +983,13 @@ fn not_ours(stack: &str) -> anyhow::Error {
 }
 
 /// The server container of the stack, which has to exist.
-fn server_container(ctx: &Ctx, stack: &str) -> Result<(Stack, Resource)> {
-    let s = Stack::of(ctx, stack)?;
-    match s.server().cloned() {
-        Some(c) => Ok((s, c)),
-        None => Err(exit(
+fn server_of<'a>(name: &str, stack: &'a Stack) -> Result<&'a Resource> {
+    stack.server().ok_or_else(|| {
+        exit(
             EXIT_FAILURE,
-            format!("the stack {stack} is not up (fpkg server up starts it)"),
-        )),
-    }
+            format!("the stack {name} is not up (fpkg server up starts it)"),
+        )
+    })
 }
 
 /// When the server container started, for `docker logs --since`.
@@ -679,7 +1002,7 @@ fn started_at(c: &Resource) -> String {
 
 /// Whether the container runs now.
 fn running(ctx: &Ctx, id: &str) -> bool {
-    inspect(ctx, "container", &[id])
+    docker::inspect(ctx, Kind::Container, &[id.to_string()])
         .ok()
         .and_then(|v| v.into_iter().next())
         .and_then(|r| r.container)
@@ -695,139 +1018,209 @@ fn create_mount_points(project: &Project) -> Result<()> {
     Ok(())
 }
 
-/// `fpkg server up` and `fpkg server check` (which removes the stack again afterwards).
-fn up(ctx: &Ctx, start: &ServerStart, check: bool) -> Result<()> {
-    let project = gamemode_project(ctx)?;
-    let config = ctx.config(Some(&project))?;
-    let settings = Settings::resolve(start, ctx.env_flag, &config, &project.id)?;
-    let flux = flux_checkout(Some(&project), start.flux.as_deref())?;
-    let mounts = package_mounts(&project)?;
-    let stack = Stack::of(ctx, &settings.stack)?;
-    match stack.owner() {
-        Owner::Other => return Err(not_ours(&settings.stack)),
-        Owner::Fpkg(other) if other != project.root => {
-            return Err(exit(
-                EXIT_HUMAN,
-                format!(
-                    "the stack {} runs {}: fpkg --project {} server down --stack {} removes it, or choose another --stack",
-                    settings.stack,
-                    other.display(),
-                    other.display(),
-                    settings.stack
-                ),
-            ));
+/// Builds the image of the checkout when it has none, and pulls the images of the
+/// database that are missing, with their progress on standard error, before the stack
+/// starts and the time of the boot is counted. Warns when the image of the checkout is
+/// older than its Dockerfile or the files beside its entry point.
+fn prepare_images(ctx: &Ctx, plan: &Plan) -> Result<()> {
+    if let Some(tag) = &plan.image {
+        match docker::image_created(ctx, tag)? {
+            None => {
+                ctx.out.status(
+                    "Building",
+                    &format!(
+                        "{tag} from {} (each checkout runs an image of its own, and this one has none yet)",
+                        plan.flux.display()
+                    ),
+                );
+                plan.compose(
+                    ctx,
+                    &["build".to_string(), SERVICE.to_string()],
+                    "auto",
+                    false,
+                )?;
+            }
+            Some(created) => {
+                if let Some(build) = plan
+                    .model
+                    .services
+                    .get(SERVICE)
+                    .and_then(|s| s.build.as_ref())
+                    && let Some(file) = newer_than(&created, &build_inputs(build))
+                {
+                    ctx.out.warn(&format!(
+                        "the image {tag} is older than {}: fpkg server build rebuilds it",
+                        file.display()
+                    ));
+                }
+            }
         }
-        _ => {}
     }
-    create_mount_points(&project)?;
-    if !stack.is_empty() {
-        remove(ctx, &settings.stack, &stack, false)?;
-    }
-    let labels = [
-        (LABEL_PROJECT, project.root.to_string_lossy().into_owned()),
-        (LABEL_FLUX, flux.to_string_lossy().into_owned()),
-        (LABEL_DB, settings.db.clone()),
-    ];
-    let overlay = override_file(&project.id, &mounts, &labels);
-    ctx.out.status(
-        "Starting",
-        &format!(
-            "{} ({} on {}, {}, port {}) with flux from {}",
-            settings.stack,
-            project.id,
-            settings.db,
-            settings.env.as_str(),
-            settings.port,
-            flux.display()
-        ),
-    );
-    let started = compose(
-        ctx,
-        &settings.stack,
-        &flux,
-        &overlay,
-        &compose_env(&project.id, &project.root, &settings),
-        &up_args(&settings.db),
-        "quiet",
-    )
-    .and_then(|()| wait(ctx, &settings.stack, start.timeout));
-    if check {
-        let left = Stack::of(ctx, &settings.stack)?;
-        remove(ctx, &settings.stack, &left, false)?;
-    }
-    status(started?)
-}
-
-/// Runs `docker compose` on the checkout `flux` with the override `overlay` and the
-/// variables `env`. Its output goes to standard error, so that standard output keeps only
-/// what fpkg reports.
-fn compose(
-    ctx: &Ctx,
-    stack: &str,
-    flux: &Path,
-    overlay: &str,
-    env: &[(&str, Option<String>)],
-    args: &[String],
-    progress: &str,
-) -> Result<()> {
-    let mut all = compose_args(stack, flux, progress);
-    all.extend(args.iter().cloned());
-    let mut c = docker(ctx, &all);
-    c.current_dir(flux)
-        .env_remove("COMPOSE_PROFILES")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::from(std::io::stderr()));
-    for (key, value) in env {
-        match value {
-            Some(v) => c.env(key, v),
-            None => c.env_remove(key),
+    for (name, service) in plan.model.started(plan.settings.db.as_str()) {
+        if service.build.is_some() {
+            continue;
+        }
+        let Some(image) = &service.image else {
+            continue;
         };
-    }
-    ctx.out.verbose(&format!("override:\n{overlay}"));
-    let mut child = c.spawn().map_err(spawn_error)?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(overlay.as_bytes())?;
-    }
-    let code = child.wait()?;
-    if !code.success() {
-        let what = args
-            .iter()
-            .find(|a| !a.starts_with('-') && !DATABASES.contains(&a.as_str()))
-            .map_or("", String::as_str);
-        return Err(exit(
-            EXIT_FAILURE,
-            format!(
-                "docker compose {what} failed ({})",
-                code.code()
-                    .map_or_else(|| "killed".to_string(), |c| format!("exit {c}"))
-            ),
-        ));
+        if docker::image_created(ctx, image)?.is_none() {
+            ctx.out.status("Pulling", image);
+            plan.compose(ctx, &["pull".to_string(), name.clone()], "auto", false)?;
+        }
     }
     Ok(())
 }
 
-/// Stops and removes the containers of the stack (the server first, as it depends on the
-/// databases), then its networks and, with `volumes`, its volumes.
-fn remove(ctx: &Ctx, name: &str, stack: &Stack, volumes: bool) -> Result<(usize, usize, usize)> {
-    let (servers, others): (Vec<&Resource>, Vec<&Resource>) = stack
-        .containers
-        .iter()
-        .partition(|c| c.service() == Some(SERVICE));
-    for group in [servers, others] {
-        let running: Vec<String> = group
-            .iter()
-            .filter(|c| c.container.as_ref().is_some_and(|s| s.running))
-            .map(|c| c.id.clone())
+/// The files an image is built from that fpkg looks at: the Dockerfile, and the files
+/// directly in the `docker` folder of the build context.
+fn build_inputs(build: &docker::BuildModel) -> Vec<PathBuf> {
+    let mut files = vec![build.context.join(&build.dockerfile)];
+    if let Ok(rd) = std::fs::read_dir(build.context.join("docker")) {
+        let mut found: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
             .collect();
-        if !running.is_empty() {
-            let mut args = vec!["stop".to_string()];
-            args.extend(running);
-            run_quietly(ctx, &args)?;
+        found.sort();
+        files.extend(found);
+    }
+    files
+}
+
+/// The first of `files` that changed after `created`, the creation time of an image as
+/// Docker writes it (RFC 3339).
+pub fn newer_than(created: &str, files: &[PathBuf]) -> Option<PathBuf> {
+    let created = time::OffsetDateTime::parse(
+        created.trim(),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .ok()?;
+    let created = SystemTime::from(created) + Duration::from_secs(1);
+    files
+        .iter()
+        .find(|f| {
+            std::fs::metadata(f)
+                .and_then(|m| m.modified())
+                .is_ok_and(|m| m > created)
+        })
+        .cloned()
+}
+
+/// `fpkg server up` and `fpkg server check` (which removes what it started afterwards).
+fn up(ctx: &Ctx, start: &ServerStart, check: bool) -> Result<()> {
+    let plan = Plan::new(ctx, start)?;
+    let name = &plan.settings.stack;
+    claim(name, &plan.project.root, &plan.stack)?;
+    if check {
+        signals::catch();
+    }
+    prepare_images(ctx, &plan)?;
+    if signals::interrupted() {
+        return Err(exit_silent(EXIT_INTERRUPTED));
+    }
+    create_mount_points(&plan.project)?;
+    if !plan.stack.is_empty() {
+        remove(ctx, &plan.stack, &[], true)?;
+    }
+    ctx.out.status(
+        "Starting",
+        &format!(
+            "{name} ({} on {}, {}, port {}) with flux from {}",
+            plan.project.id,
+            plan.settings.db.as_str(),
+            plan.settings.env.as_str(),
+            plan.port,
+            plan.flux.display()
+        ),
+    );
+    let composed = plan.compose(ctx, &up_args(plan.settings.db), "quiet", false);
+    let started = Stack::of(ctx, name);
+    let result = match (composed, &started) {
+        (Err(e), _) => Err(e),
+        (Ok(()), _) if signals::interrupted() => Ok(EXIT_INTERRUPTED),
+        (Ok(()), Err(e)) => Err(anyhow!("{e:#}")),
+        (Ok(()), Ok(stack)) => {
+            let extra = json!({ "project": plan.project.root, "port": plan.port });
+            wait(ctx, name, stack, start.timeout, Some(extra))
+        }
+    };
+    if check {
+        clean_up(ctx, name, &plan.project.root, started.ok().as_ref())?;
+    }
+    if signals::interrupted() {
+        return Err(exit_silent(EXIT_INTERRUPTED));
+    }
+    status(result?)
+}
+
+/// What `check` does at the end: removes the containers and networks its `up` created,
+/// once Docker still says that they are fpkg's for this project.
+fn clean_up(ctx: &Ctx, name: &str, root: &Path, started: Option<&Stack>) -> Result<()> {
+    let left = Stack::of(ctx, name)?;
+    match left.owner() {
+        Owner::Nobody => return Ok(()),
+        Owner::Fpkg(r) if r == root => {}
+        _ => {
+            ctx.out.warn(&format!(
+                "the stack {name} is no longer this project's, so check leaves it as it is"
+            ));
+            return Ok(());
+        }
+    }
+    let ours = |all: &[Resource], before: Option<&[Resource]>| -> Vec<Resource> {
+        all.iter()
+            .filter(|r| before.is_none_or(|b| b.iter().any(|s| s.id == r.id)))
+            .cloned()
+            .collect()
+    };
+    let only = Stack {
+        containers: ours(&left.containers, started.map(|s| s.containers.as_slice())),
+        networks: ours(&left.networks, started.map(|s| s.networks.as_slice())),
+        volumes: Vec::new(),
+    };
+    let (containers, networks, _) = remove(ctx, &only, &[], !signals::interrupted())?;
+    if containers + networks > 0 {
+        ctx.out.status(
+            "Removed",
+            &format!(
+                "{name} ({}, {})",
+                count(containers, "container"),
+                count(networks, "network")
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// Removes the containers of `stack` (stopping the server first, as it depends on the
+/// databases, unless `!graceful`), its networks and the volumes `volumes`.
+fn remove(
+    ctx: &Ctx,
+    stack: &Stack,
+    volumes: &[&Resource],
+    graceful: bool,
+) -> Result<(usize, usize, usize)> {
+    if graceful {
+        let (servers, others): (Vec<&Resource>, Vec<&Resource>) = stack
+            .containers
+            .iter()
+            .partition(|c| c.service() == Some(SERVICE));
+        for group in [servers, others] {
+            let running: Vec<String> = group
+                .iter()
+                .filter(|c| c.container.as_ref().is_some_and(|s| s.running))
+                .map(|c| c.id.clone())
+                .collect();
+            if !running.is_empty() {
+                let mut args = vec!["stop".to_string()];
+                args.extend(running);
+                run_quietly(ctx, &args)?;
+            }
         }
     }
     if !stack.containers.is_empty() {
         let mut args = vec!["rm".to_string(), "-f".into()];
-        if volumes {
+        if !volumes.is_empty() {
             args.push("-v".into());
         }
         args.extend(stack.containers.iter().map(|c| c.id.clone()));
@@ -838,44 +1231,34 @@ fn remove(ctx: &Ctx, name: &str, stack: &Stack, volumes: bool) -> Result<(usize,
         args.extend(stack.networks.iter().map(|n| n.id.clone()));
         run_quietly(ctx, &args)?;
     }
-    let mut removed_volumes = 0;
-    if volumes {
-        let filter = format!("label={COMPOSE_PROJECT}={name}");
-        let listed = docker_output(ctx, &["volume", "ls", "-q", "--filter", &filter])?;
-        let names: Vec<String> = listed.split_whitespace().map(str::to_string).collect();
-        if !names.is_empty() {
-            removed_volumes = names.len();
-            let mut args = vec!["volume".to_string(), "rm".into()];
-            args.extend(names);
-            run_quietly(ctx, &args)?;
-        }
+    if !volumes.is_empty() {
+        let mut args = vec!["volume".to_string(), "rm".into()];
+        args.extend(volumes.iter().map(|v| v.id.clone()));
+        run_quietly(ctx, &args)?;
     }
-    Ok((
-        stack.containers.len(),
-        stack.networks.len(),
-        removed_volumes,
-    ))
+    Ok((stack.containers.len(), stack.networks.len(), volumes.len()))
 }
 
 /// Runs `docker` with `args`, keeping its standard output (the ids it names) to itself.
 fn run_quietly(ctx: &Ctx, args: &[String]) -> Result<()> {
-    let out = docker(ctx, args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(spawn_error)?;
+    let out = docker::run(ctx, args, REMOVAL)?;
     if !out.status.success() {
-        return Err(exit(
-            EXIT_FAILURE,
-            format!(
-                "docker {} failed: {}",
-                args.iter().take(2).cloned().collect::<Vec<_>>().join(" "),
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        ));
+        return Err(docker::failed(&docker::what(args), &out));
     }
     Ok(())
+}
+
+/// `fpkg server config`: the configuration Compose resolves for the stack, on standard
+/// output.
+fn config(ctx: &Ctx, start: &ServerStart) -> Result<()> {
+    let plan = Plan::new(ctx, start)?;
+    let mut args = Vec::new();
+    if plan.settings.db != Database::Sqlite {
+        args.push("--profile".to_string());
+        args.push(plan.settings.db.as_str().to_string());
+    }
+    args.push("config".into());
+    plan.compose(ctx, &args, "quiet", true)
 }
 
 /// `%g` of a number of seconds, as the report has always written it.
@@ -887,19 +1270,35 @@ fn seconds(s: f64) -> String {
     }
 }
 
-/// `fpkg server wait`: follows the log of the server since it started until Flux has
-/// booted and been quiet for a while, or until `timeout`, then prints how the boot went
-/// and the report. Returns 1 when it did not boot or the log has errors or warnings.
-fn wait(ctx: &Ctx, stack: &str, timeout: f64) -> Result<u8> {
-    let (_, server) = server_container(ctx, stack)?;
-    let started = started_at(&server);
+/// `docker` with its standard output and standard error in one pipe, as a terminal would
+/// show them.
+fn spawn_merged(
+    mut command: std::process::Command,
+) -> Result<(std::process::Child, std::io::PipeReader)> {
+    let (reader, writer) = std::io::pipe()?;
+    command
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone()?)
+        .stderr(writer);
+    let child = command.spawn().map_err(docker::spawn_error)?;
+    drop(command);
+    Ok((child, reader))
+}
+
+/// Follows the log of the server since it started until Flux has booted and been quiet
+/// for a while, until `timeout`, or until Ctrl+C during `check`, then prints how the boot
+/// went and the report, with `extra` in the JSON. Returns 1 when it did not boot or the
+/// log has errors or warnings.
+fn wait(ctx: &Ctx, name: &str, stack: &Stack, timeout: f64, extra: Option<Value>) -> Result<u8> {
+    let server = server_of(name, stack)?;
+    let started = started_at(server);
     let args: Vec<String> = ["logs", "-f", "--since", &started, &server.id]
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let (mut child, mut reader) = spawn_merged(docker(ctx, &args))?;
+    let (mut child, mut reader) = spawn_merged(docker::command(ctx, &args))?;
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    let pump = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         let mut chunk = vec![0u8; 65536];
         loop {
             match reader.read(&mut chunk) {
@@ -918,12 +1317,12 @@ fn wait(ctx: &Ctx, stack: &str, timeout: f64) -> Result<u8> {
     let mut last_output = Instant::now();
     let mut stream_open = true;
     let needle = report::BOOT_LINE.as_bytes();
-    while Instant::now() < deadline {
+    while Instant::now() < deadline && !signals::interrupted() {
         if booted_at.is_some() && last_output.elapsed() >= SETTLE {
             break;
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(left.min(Duration::from_millis(500))) {
+        match rx.recv_timeout(left.min(Duration::from_millis(200))) {
             Ok(chunk) => {
                 let from = data.len().saturating_sub(needle.len());
                 data.extend_from_slice(&chunk);
@@ -941,10 +1340,14 @@ fn wait(ctx: &Ctx, stack: &str, timeout: f64) -> Result<u8> {
     }
     let _ = child.kill();
     let _ = child.wait();
-    let _ = pump.join();
+    while let Ok(chunk) = rx.try_recv() {
+        data.extend_from_slice(&chunk);
+    }
     let text = String::from_utf8_lossy(&data);
     let boot = Boot::of(&text, || {
-        if !stream_open || !running(ctx, &server.id) {
+        if signals::interrupted() {
+            "interrupted".to_string()
+        } else if !stream_open || !running(ctx, &server.id) {
             "the server stopped".to_string()
         } else {
             format!("timed out after {}s", seconds(timeout))
@@ -952,7 +1355,11 @@ fn wait(ctx: &Ctx, stack: &str, timeout: f64) -> Result<u8> {
     });
     let report = Report::of(&text);
     if ctx.out.json {
-        ctx.emit_json(json!({ "stack": stack, "boot": boot.json(), "report": report.json() }));
+        let mut v = json!({ "stack": name, "boot": boot.json(), "report": report.json() });
+        if let (Some(map), Some(Value::Object(more))) = (v.as_object_mut(), extra) {
+            map.extend(more);
+        }
+        ctx.emit_json(v);
     } else {
         print!("{}{}", boot.render(), report.render());
     }
@@ -966,7 +1373,7 @@ fn read_log(ctx: &Ctx, server: &Resource) -> Result<String> {
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let (mut child, mut reader) = spawn_merged(docker(ctx, &args))?;
+    let (mut child, mut reader) = spawn_merged(docker::command(ctx, &args))?;
     let mut data = Vec::new();
     reader.read_to_end(&mut data)?;
     child.wait()?;
@@ -974,11 +1381,11 @@ fn read_log(ctx: &Ctx, server: &Resource) -> Result<String> {
 }
 
 /// `fpkg server errors`.
-fn errors(ctx: &Ctx, stack: &str) -> Result<()> {
-    let (_, server) = server_container(ctx, stack)?;
-    let report = Report::of(&read_log(ctx, &server)?);
+fn errors(ctx: &Ctx, name: &str, stack: &Stack) -> Result<()> {
+    let server = server_of(name, stack)?;
+    let report = Report::of(&read_log(ctx, server)?);
     if ctx.out.json {
-        ctx.emit_json(json!({ "stack": stack, "report": report.json() }));
+        ctx.emit_json(json!({ "stack": name, "report": report.json() }));
     } else {
         print!("{}", report.render());
     }
@@ -993,15 +1400,15 @@ pub fn log_line(line: &[u8]) -> String {
 
 /// `fpkg server logs`: the log since the server started, line by line, as `log_line`
 /// prints each.
-fn logs(ctx: &Ctx, stack: &str, follow: bool, extra: &[String]) -> Result<()> {
-    let (_, server) = server_container(ctx, stack)?;
-    let mut args = vec!["logs".to_string(), "--since".into(), started_at(&server)];
+fn logs(ctx: &Ctx, name: &str, stack: &Stack, follow: bool, extra: &[String]) -> Result<()> {
+    let server = server_of(name, stack)?;
+    let mut args = vec!["logs".to_string(), "--since".into(), started_at(server)];
     if follow {
         args.push("-f".into());
     }
     args.extend(extra.iter().cloned());
     args.push(server.id.clone());
-    let (mut child, mut reader) = spawn_merged(docker(ctx, &args))?;
+    let (mut child, mut reader) = spawn_merged(docker::command(ctx, &args))?;
     let stdout = std::io::stdout();
     let mut pending: Vec<u8> = Vec::new();
     let mut chunk = vec![0u8; 65536];
@@ -1038,7 +1445,7 @@ fn logs(ctx: &Ctx, stack: &str, follow: bool, extra: &[String]) -> Result<()> {
 
 /// The Unix socket of the Docker daemon, from the current context.
 fn docker_socket(ctx: &Ctx) -> Result<String> {
-    let host = docker_output(
+    let host = docker::output(
         ctx,
         &[
             "context",
@@ -1046,6 +1453,7 @@ fn docker_socket(ctx: &Ctx) -> Result<String> {
             "--format",
             "{{.Endpoints.docker.Host}}",
         ],
+        METADATA,
     )?;
     let host = host.trim();
     match host.strip_prefix("unix://") {
@@ -1059,50 +1467,78 @@ fn docker_socket(ctx: &Ctx) -> Result<String> {
     }
 }
 
-/// `fpkg server console`.
-fn console(ctx: &Ctx, stack: &str, idle: f64, words: &[String]) -> Result<()> {
+/// The console command of the words after the options, or why it cannot be typed: it
+/// has to be one line without control characters, since `^C` would stop the server and
+/// `^P^Q` would detach from it.
+pub fn console_command(words: &[String]) -> Result<String> {
     let command = words.join(" ");
     let command = command.trim();
-    if command.is_empty() || command.contains(['\n', '\r']) {
+    if command.is_empty() {
         return Err(exit(
             EXIT_HUMAN,
-            "fpkg server console takes one console command, on one line",
+            "fpkg server console takes a console command",
         ));
     }
-    let (s, server) = server_container(ctx, stack)?;
-    if s.owner() == Owner::Other {
-        return Err(not_ours(stack));
+    if command.chars().any(char::is_control) {
+        return Err(exit(
+            EXIT_HUMAN,
+            "a console command is one line without control characters",
+        ));
     }
+    Ok(command.to_string())
+}
+
+/// `fpkg server console`.
+fn console(ctx: &Ctx, t: &Target, idle: f64, words: &[String]) -> Result<()> {
+    let command = console_command(words)?;
+    let stack = Stack::of(ctx, &t.name)?;
+    match stack.owner() {
+        Owner::Other => return Err(not_ours(&t.name)),
+        Owner::Fpkg(root) => guard_checkout(t, &root, "type into it")?,
+        Owner::Nobody => {}
+    }
+    let server = server_of(&t.name, &stack)?;
     if !server.container.as_ref().is_some_and(|c| c.running) {
         return Err(exit(
             EXIT_FAILURE,
-            format!("the server of the stack {stack} is not running"),
+            format!("the server of the stack {} is not running", t.name),
         ));
     }
     let marker = console::marker();
-    let (output, marked) = type_into(ctx, &server.id, command, &marker, idle)?;
-    let answer = console::answer(&output, command, &marker).join("\n");
+    let (output, outcome, echoed) = type_into(ctx, &server.id, &command, &marker, idle)?;
+    let answer = console::answer(&output, &command, &marker, echoed).join("\n");
     if ctx.out.json {
-        ctx.emit_json(
-            json!({ "stack": stack, "command": command, "answer": answer, "complete": marked }),
-        );
+        ctx.emit_json(json!({
+            "stack": t.name,
+            "command": command,
+            "answer": answer,
+            "complete": outcome == console::Outcome::Answered,
+        }));
     } else {
         println!("{answer}");
     }
-    if !marked {
-        return Err(exit(
+    match outcome {
+        console::Outcome::Answered => Ok(()),
+        console::Outcome::Closed => Err(exit(
+            EXIT_FAILURE,
+            format!(
+                "the console of the stack {} closed before it answered: has the server stopped? (fpkg server logs shows its last lines)",
+                t.name
+            ),
+        )),
+        console::Outcome::TimedOut => Err(exit(
             EXIT_FAILURE,
             format!(
                 "no answer from the console within {}s",
                 console::ANSWER_WITHIN.as_secs()
             ),
-        ));
+        )),
     }
-    Ok(())
 }
 
 /// Types `command` into the console of `container`, then the echo of `marker`, and
-/// returns what the console printed and whether the marker came.
+/// returns what the console printed, how reading it ended and whether the console echoes
+/// what is typed (it is a terminal).
 #[cfg(unix)]
 fn type_into(
     ctx: &Ctx,
@@ -1110,7 +1546,7 @@ fn type_into(
     command: &str,
     marker: &str,
     idle: f64,
-) -> Result<(String, bool)> {
+) -> Result<(String, console::Outcome, bool)> {
     let socket = docker_socket(ctx)?;
     let failed = |e: anyhow::Error| exit(EXIT_FAILURE, format!("{e:#}"));
     let mut console = console::Console::attach(&socket, container).map_err(failed)?;
@@ -1119,17 +1555,24 @@ fn type_into(
         console::ANSWER_WITHIN,
         Duration::from_secs_f64(idle),
     );
-    let marked = console
+    let outcome = console
         .run(&console::input(command, marker), marker, reading)
         .map_err(failed)?;
     Ok((
         String::from_utf8_lossy(&console.output).into_owned(),
-        marked,
+        outcome,
+        !console.multiplexed,
     ))
 }
 
 #[cfg(not(unix))]
-fn type_into(_: &Ctx, _: &str, _: &str, _: &str, _: f64) -> Result<(String, bool)> {
+fn type_into(
+    _: &Ctx,
+    _: &str,
+    _: &str,
+    _: &str,
+    _: f64,
+) -> Result<(String, console::Outcome, bool)> {
     Err(exit(
         EXIT_HUMAN,
         "fpkg server console needs a Docker daemon on a Unix socket, which this system does not have",
@@ -1137,23 +1580,66 @@ fn type_into(_: &Ctx, _: &str, _: &str, _: &str, _: f64) -> Result<(String, bool
 }
 
 /// `fpkg server down [--volumes]`.
-fn down(ctx: &Ctx, name: &str, volumes: bool) -> Result<()> {
-    let stack = Stack::of(ctx, name)?;
-    if stack.owner() == Owner::Other {
-        return Err(not_ours(name));
+fn down(ctx: &Ctx, t: &Target, volumes: bool) -> Result<()> {
+    let name = &t.name;
+    if !t.explicit && std::env::var_os("FLUX_SERVER_PROJECT").is_some() {
+        return Err(exit(
+            EXIT_HUMAN,
+            format!(
+                "FLUX_SERVER_PROJECT is set, which fpkg server does not read, so down would remove {name} instead of the stack it names: name the stack with --stack"
+            ),
+        ));
     }
-    let (containers, networks, removed) = remove(ctx, name, &stack, volumes)?;
+    let stack = Stack::of(ctx, name)?;
+    let owner = stack.owner();
+    match &owner {
+        Owner::Other => return Err(not_ours(name)),
+        Owner::Fpkg(root) => guard_checkout(t, root, "remove it")?,
+        Owner::Nobody => {}
+    }
+    let ours = stack.fpkg_volumes();
+    let foreign = stack.foreign_volumes();
+    let doomed: Vec<&Resource> = if volumes {
+        let roots: BTreeSet<PathBuf> = ours.iter().filter_map(|v| v.project()).collect();
+        for root in &roots {
+            guard_checkout(t, root, "remove its volumes")?;
+        }
+        if owner == Owner::Nobody && ours.is_empty() && !foreign.is_empty() {
+            let foreign = names(&foreign);
+            return Err(exit(
+                EXIT_HUMAN,
+                format!(
+                    "fpkg server did not create the volumes of the stack {name} ({foreign}), so it leaves them: docker volume rm {foreign} removes them"
+                ),
+            ));
+        }
+        ours
+    } else {
+        Vec::new()
+    };
+    let only = Stack {
+        containers: stack.containers.clone(),
+        networks: stack.networks.clone(),
+        volumes: Vec::new(),
+    };
+    let (containers, networks, removed) = remove(ctx, &only, &doomed, true)?;
     if containers + networks + removed == 0 {
         ctx.out
             .note(&format!("the stack {name} has nothing to remove"));
-        return Ok(());
+    } else {
+        let mut parts = vec![count(containers, "container"), count(networks, "network")];
+        if volumes {
+            parts.push(count(removed, "volume"));
+        }
+        ctx.out
+            .status("Removed", &format!("{name} ({})", parts.join(", ")));
     }
-    let mut parts = vec![count(containers, "container"), count(networks, "network")];
-    if volumes {
-        parts.push(count(removed, "volume"));
+    if volumes && !foreign.is_empty() {
+        let foreign = names(&foreign);
+        ctx.out.warn(&format!(
+            "left the volumes fpkg server did not create: {foreign} (docker volume rm {foreign} removes them)"
+        ));
     }
-    ctx.out
-        .status("Removed", &format!("{name} ({})", parts.join(", ")));
     Ok(())
 }
 
@@ -1166,53 +1652,58 @@ fn count(n: usize, thing: &str) -> String {
     }
 }
 
-/// `fpkg server build [--flux <dir>] [args...]`: `docker compose build` of the checkout.
+/// `fpkg server build [--flux <dir>] [args...]`: `docker compose build` of the image of the
+/// checkout, under the tag of the checkout.
 fn build(ctx: &Ctx, flag: Option<&Path>, extra: &[String]) -> Result<()> {
     let project = match ctx.project() {
         Ok(p) => Some(p),
-        Err(_) if flag.is_some() && ctx.project_flag.is_none() => None,
+        Err(e) if flag.is_some() && ctx.project_flag.is_none() && no_project(&e) => None,
         Err(e) => return Err(e),
     };
     let flux = flux_checkout(project.as_ref(), flag)?;
-    let config = ctx.config(project.as_ref())?;
-    let (stack, env) = match &project {
-        Some(p) if p.gamemode => {
-            let start = ServerStart {
-                stack: ServerStack { stack: None },
-                db: None,
-                port: None,
-                map: None,
-                workshop_collection: None,
-                flux: None,
-                timeout: 0.0,
-            };
-            let settings = Settings::resolve(&start, ctx.env_flag, &config, &p.id)?;
-            let env = compose_env(&p.id, &p.root, &settings);
-            (settings.stack, env)
+    let env: Vec<(&str, Option<String>)> = match project.as_ref().filter(|p| p.gamemode) {
+        Some(p) => {
+            let root = p.root.to_string_lossy().into_owned();
+            COMPOSE_VARIABLES
+                .iter()
+                .map(|v| {
+                    let value = match *v {
+                        "FLUX_PROJECT" | "FLUX_SCHEMA" => Some(p.id.clone()),
+                        "FLUX_PROJECT_PATH" | "FLUX_SCHEMA_PATH" => Some(root.clone()),
+                        _ => None,
+                    };
+                    (*v, value)
+                })
+                .collect()
         }
-        _ => (
-            stack_name(None, &config, Some("build"))?,
-            COMPOSE_VARIABLES.iter().map(|v| (*v, None)).collect(),
-        ),
+        None => COMPOSE_VARIABLES.iter().map(|v| (*v, None)).collect(),
     };
+    let compose = Compose {
+        stack: BUILD_STACK,
+        flux: &flux,
+        env: &env,
+    };
+    let model = compose.model(ctx)?;
+    let Some(service) = model.services.get(SERVICE).filter(|s| s.build.is_some()) else {
+        return Err(exit(
+            EXIT_HUMAN,
+            format!(
+                "the service {SERVICE} of {} has no build section, so there is no image to build",
+                flux.display()
+            ),
+        ));
+    };
+    let tag = image_tag(service.image.as_deref(), &flux);
     let mut args = vec!["build".to_string()];
     args.extend(extra.iter().cloned());
     ctx.out
-        .status("Building", &format!("the image of {}", flux.display()));
-    compose(
-        ctx,
-        &stack,
-        &flux,
-        &override_file("flux", &[], &[]),
-        &env,
-        &args,
-        "auto",
-    )
+        .status("Building", &format!("{tag} from {}", flux.display()));
+    compose.run(ctx, &build_override(&tag, &flux), &args, "auto", false)
 }
 
 /// `fpkg server list`: the stacks whose server container has fpkg's label.
 fn list(ctx: &Ctx) -> Result<()> {
-    let ids = docker_output(
+    let ids = docker::output(
         ctx,
         &[
             "ps",
@@ -1220,11 +1711,13 @@ fn list(ctx: &Ctx) -> Result<()> {
             "-q",
             "--no-trunc",
             "--filter",
-            &format!("label={LABEL_PROJECT}"),
+            &format!("label={LABEL_DB}"),
         ],
+        METADATA,
     )?;
-    let ids: Vec<&str> = ids.split_whitespace().collect();
-    let mut servers = inspect(ctx, "container", &ids)?;
+    let ids: Vec<String> = ids.split_whitespace().map(str::to_string).collect();
+    let mut servers = docker::inspect_present(ctx, Kind::Container, &ids)?;
+    servers.retain(|r| r.service() == Some(SERVICE));
     servers.sort_by(|a, b| {
         a.labels
             .get(COMPOSE_PROJECT)

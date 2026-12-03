@@ -507,6 +507,7 @@ dependencies = [
  "clap_complete",
  "fpkg-core",
  "fs-err",
+ "libc",
  "nl",
  "serde",
  "serde_json",

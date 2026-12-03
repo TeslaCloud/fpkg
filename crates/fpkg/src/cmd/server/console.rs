@@ -41,11 +41,17 @@ pub fn has_marker(output: &str, marker: &str) -> bool {
 }
 
 /// The answer in what the console printed: its lines without escape sequences, minus the
-/// echo of what was typed (the command, then `echo <marker>`, each the first line equal to
-/// it after the one before) and the marker, without blank lines around it.
-pub fn answer(output: &str, command: &str, marker: &str) -> Vec<String> {
+/// marker and, when the console is a terminal (`echoed`), the echo of what was typed (the
+/// command, then `echo <marker>`, each the first line equal to it after the one before),
+/// without blank lines around it. Without a terminal nothing is echoed, and a line of the
+/// answer that equals the command stays.
+pub fn answer(output: &str, command: &str, marker: &str, echoed: bool) -> Vec<String> {
     let echo = format!("echo {marker}");
-    let mut echoes: Vec<&str> = vec![command, &echo];
+    let mut echoes: Vec<&str> = if echoed {
+        vec![command, &echo]
+    } else {
+        Vec::new()
+    };
     let mut lines = Vec::new();
     for raw in lines_of(output) {
         let line = trim_end(&plain(raw)).to_string();
@@ -107,6 +113,17 @@ pub fn parse_head(head: &str) -> Head {
     }
 }
 
+/// How reading the console ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The marker came: the answer is complete.
+    Answered,
+    /// The console closed before the marker came, as when the server stops.
+    Closed,
+    /// The marker did not come in time.
+    TimedOut,
+}
+
 /// When to stop reading the console: once the marker has come and the console has been
 /// quiet for `idle`, or at `deadline`.
 pub struct Reading {
@@ -151,12 +168,14 @@ mod unix {
 
     use anyhow::{Result, anyhow};
 
-    use super::{Reading, demultiplex, has_marker, parse_head};
+    use super::{Outcome, Reading, demultiplex, has_marker, parse_head};
 
     /// A connection to the console of a container.
     pub struct Console {
         stream: UnixStream,
-        multiplexed: bool,
+        /// Whether the stream is multiplexed, which it is when the container has no
+        /// terminal, and so no echo of what is typed.
+        pub multiplexed: bool,
         /// What the stream carried, frames included when it is multiplexed.
         raw: Vec<u8>,
         /// What the console printed.
@@ -222,15 +241,18 @@ mod unix {
         }
 
         /// Types `input` and reads what the console prints until `reading` is done.
-        /// Returns whether the marker came.
-        pub fn run(&mut self, input: &str, marker: &str, mut reading: Reading) -> Result<bool> {
+        pub fn run(&mut self, input: &str, marker: &str, mut reading: Reading) -> Result<Outcome> {
             self.stream.write_all(input.as_bytes())?;
             self.stream
                 .set_read_timeout(Some(Duration::from_millis(100)))?;
             let mut chunk = vec![0u8; 65536];
+            let mut closed = false;
             while !reading.done(Instant::now()) {
                 match self.stream.read(&mut chunk) {
-                    Ok(0) => break,
+                    Ok(0) => {
+                        closed = true;
+                        break;
+                    }
                     Ok(n) => {
                         self.take(&chunk[..n]);
                         let marked = reading.marked_at.is_none()
@@ -247,7 +269,11 @@ mod unix {
                     Err(e) => return Err(anyhow!("reading the console: {e}")),
                 }
             }
-            Ok(reading.marked_at.is_some())
+            Ok(match (reading.marked_at.is_some(), closed) {
+                (true, _) => Outcome::Answered,
+                (false, true) => Outcome::Closed,
+                (false, false) => Outcome::TimedOut,
+            })
         }
     }
 }

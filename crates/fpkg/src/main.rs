@@ -378,8 +378,14 @@ pub enum ServerCmd {
         command: Vec<String>,
     },
     /// Start the stack afresh, wait and report as up does, then remove the
-    /// stack (its volumes stay)
+    /// stack (its volumes stay). Ctrl+C or SIGTERM removes it as well
     Check {
+        #[command(flatten)]
+        start: ServerStart,
+    },
+    /// Print the Compose configuration that up would start the stack with
+    /// (docker compose config), without starting it
+    Config {
         #[command(flatten)]
         start: ServerStart,
     },
@@ -387,13 +393,14 @@ pub enum ServerCmd {
     Down {
         #[command(flatten)]
         stack: ServerStack,
-        /// Also remove its volumes: the databases and everything else the
-        /// server keeps
+        /// Also remove the volumes fpkg created for it: the databases and
+        /// everything else the server keeps
         #[arg(long)]
         volumes: bool,
     },
-    /// Build the development image (docker compose build). The words after the
-    /// options are passed to docker compose build (--no-cache-filter lua_shared)
+    /// Build the development image of the flux checkout, which its stacks run
+    /// (docker compose build). The words after the options are passed to docker
+    /// compose build (--no-cache-filter lua_shared)
     Build {
         /// The flux checkout whose Dockerfile.dev to build (default: where
         /// packages/flux of the project resolves)
@@ -416,9 +423,28 @@ pub enum ServerCmd {
 #[derive(clap::Args, Debug)]
 pub struct ServerStack {
     /// The Docker Compose project of the stack (default: [server] stack, else
-    /// fpkg-<project id>)
+    /// fpkg-<project id>-<hash of the project directory>)
     #[arg(long, value_name = "NAME")]
     pub stack: Option<String>,
+}
+
+/// The database of a stack.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Database {
+    Sqlite,
+    Postgres,
+    Mariadb,
+}
+
+impl Database {
+    /// Its name, which is also the profile of the compose file that starts it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Database::Sqlite => "sqlite",
+            Database::Postgres => "postgres",
+            Database::Mariadb => "mariadb",
+        }
+    }
 }
 
 /// How `fpkg server up` and `check` start the stack.
@@ -427,9 +453,11 @@ pub struct ServerStart {
     #[command(flatten)]
     pub stack: ServerStack,
     /// The database (default: [server] db, else sqlite)
-    #[arg(long, value_parser = ["sqlite", "postgres", "mariadb"])]
-    pub db: Option<String>,
-    /// The port of the server on the host (default: [server] port, else 27115)
+    #[arg(long, value_enum)]
+    pub db: Option<Database>,
+    /// The port of the server on the host (default: [server] port, else the
+    /// port the stack had, else the first from 27115 that no container
+    /// publishes)
     #[arg(long)]
     pub port: Option<u16>,
     /// The map to start on (default: [server] map, else the compose file's,
