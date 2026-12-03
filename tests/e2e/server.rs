@@ -15,7 +15,8 @@ use super::{Env, code, json, ok, read, text};
 /// The stand-in. Its state is in `$FAKE_DOCKER`:
 /// - `containers/`, `networks/` and `volumes/` hold one `<id>.json` per resource, as
 ///   `docker inspect` describes it; `ps -q`, `network ls` and `volume ls` list those with
-///   the label of their `--filter`, `inspect` joins them (and fails for an id it lacks, or
+///   the label of their `--filter` (`ps -q` takes `ps-takes` seconds, and writes its
+///   process id to `ps.pid`, while that file exists), `inspect` joins them (and fails for an id it lacks, or
 ///   for every id while `inspect-fails` exists), `rm` (which fails while `rm-fails`
 ///   exists, and takes `rm-takes` seconds), `network rm` and `volume rm` delete them, and
 ///   `stop` takes `stop-takes` seconds;
@@ -27,8 +28,8 @@ use super::{Env, code, json, ok, read, text};
 /// - `config.json` is what `compose config --format json` prints, and `compose config`
 ///   prints the override;
 /// - `missing` is the start of the names of the images `image inspect` does not find,
-///   until `compose build` builds them, which takes `build-takes` seconds and puts the
-///   containers of `during-build/` into the stack; `inputs` is the
+///   until `compose build` builds them, which takes `build-takes` seconds and copies what
+///   `during-build/` holds into the state (containers that join the stack, control files); `inputs` is the
 ///   label of the images with the hash of the files they were built from; `compose-exit`
 ///   is the exit code of `compose`; `context` the endpoint of the context.
 ///
@@ -71,7 +72,9 @@ case "$1" in
   ps)
     case "$*" in
       *--format*) cat "$d/ports" 2>/dev/null || true ;;
-      *) shift; ids containers "$@" ;;
+      *)
+        if [ -f "$d/ps-takes" ]; then echo $$ > "$d/ps.pid"; exec sleep "$(cat "$d/ps-takes")"; fi
+        shift; ids containers "$@" ;;
     esac ;;
   inspect) fails; kind=$3; shift 3; join "${kind}s" "$@" ;;
   network)
@@ -114,7 +117,7 @@ case "$1" in
     esac
     cat > "$d/override.yml"
     {
-      for v in FLUX_PROJECT FLUX_PROJECT_PATH FLUX_SCHEMA FLUX_SCHEMA_PATH FLUX_PORT FLUX_ENV FLUX_MAP FLUX_WORKSHOP_COLLECTION COMPOSE_PROFILES FLUX_UID; do
+      for v in FLUX_PROJECT FLUX_PROJECT_PATH FLUX_PORT FLUX_ENV FLUX_MAP FLUX_WORKSHOP_COLLECTION COMPOSE_PROFILES FLUX_UID; do
         eval "set=\${$v+x}; value=\${$v}"
         if [ -n "$set" ]; then echo "$v=$value"; else echo "$v unset"; fi
       done
@@ -133,7 +136,7 @@ case "$1" in
         done ;;
       *" build"*)
         rm -f "$d/missing"
-        if [ -d "$d/during-build" ]; then cp "$d/during-build/"* "$d/containers/"; fi
+        if [ -d "$d/during-build" ]; then cp -r "$d/during-build/." "$d/"; fi
         if [ -f "$d/build-takes" ]; then exec sleep "$(cat "$d/build-takes")"; fi ;;
       *" config") cat "$d/override.yml" ;;
     esac ;;
@@ -489,7 +492,7 @@ fn up_starts_the_project_with_its_packages_and_reports() {
     assert_eq!(
         s.fake_file("compose-env"),
         format!(
-            "FLUX_PROJECT=rp\nFLUX_PROJECT_PATH={r}\nFLUX_SCHEMA=rp\nFLUX_SCHEMA_PATH={r}\nFLUX_PORT=27115\nFLUX_ENV=development\nFLUX_MAP unset\nFLUX_WORKSHOP_COLLECTION unset\nCOMPOSE_PROFILES=\nFLUX_UID=1234\n",
+            "FLUX_PROJECT=rp\nFLUX_PROJECT_PATH={r}\nFLUX_PORT=27115\nFLUX_ENV=development\nFLUX_MAP unset\nFLUX_WORKSHOP_COLLECTION unset\nCOMPOSE_PROFILES=\nFLUX_UID=1234\n",
             r = root.display()
         ),
         "fpkg's settings replace the shell's FLUX_ variables, COMPOSE_PROFILES is empty, the rest passes"
@@ -774,11 +777,21 @@ enum Signal {
     TermTwice,
     /// SIGINT to the process group of fpkg, as a Ctrl+C typed in the terminal.
     CtrlC,
+    /// Two of those, the second 1.3 seconds after the first.
+    CtrlCAgain,
 }
 
 /// `fpkg <args>` in the project, in a process group of its own, sent `signal` once the
 /// stand-in has been called with `call`; it has to exit 130 within 20 seconds.
 fn signalled(s: &Setup, args: &[&str], call: &str, signal: Signal) -> Output {
+    let o = signalled_at(s, args, call, 1, signal);
+    assert_eq!(o.status.code(), Some(130), "{signal:?}: {}", text(&o));
+    o
+}
+
+/// `fpkg <args>` in the project, in a process group of its own, sent `signal` once the
+/// stand-in has been called with `call` the `nth` time; it has to end within 20 seconds.
+fn signalled_at(s: &Setup, args: &[&str], call: &str, nth: usize, signal: Signal) -> Output {
     use std::os::unix::process::CommandExt;
     let mut c = Command::new(env!("CARGO_BIN_EXE_fpkg"));
     c.args(args)
@@ -796,7 +809,7 @@ fn signalled(s: &Setup, args: &[&str], call: &str, signal: Signal) -> Output {
     }
     let child = c.spawn().unwrap();
     let t = Instant::now();
-    while !s.calls().iter().any(|l| l.starts_with(call)) {
+    while s.calls().iter().filter(|l| l.starts_with(call)).count() < nth {
         assert!(t.elapsed() < Duration::from_secs(20), "no {call} in time");
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -806,13 +819,16 @@ fn signalled(s: &Setup, args: &[&str], call: &str, signal: Signal) -> Output {
         Signal::Term => vec![vec!["-TERM", &pid]],
         Signal::TermTwice => vec![vec!["-TERM", &pid], vec!["-TERM", &group]],
         Signal::CtrlC => vec![vec!["-INT", "--", &group]],
+        Signal::CtrlCAgain => vec![vec!["-INT", "--", &group], vec!["-INT", "--", &group]],
     };
-    for args in kills {
-        assert!(Command::new("kill").args(&args).status().unwrap().success());
+    for (i, args) in kills.iter().enumerate() {
+        if i > 0 && matches!(signal, Signal::CtrlCAgain) {
+            std::thread::sleep(Duration::from_millis(1300));
+        }
+        assert!(Command::new("kill").args(args).status().unwrap().success());
     }
     let o = child.wait_with_output().unwrap();
     assert!(t.elapsed() < Duration::from_secs(20), "{}", text(&o));
-    assert_eq!(o.status.code(), Some(130), "{signal:?}: {}", text(&o));
     o
 }
 
@@ -833,6 +849,14 @@ fn check_removes_what_it_started_after_a_signal() {
         );
         assert!(
             stdout(&o).contains("Flux did not boot: interrupted."),
+            "{}",
+            text(&o)
+        );
+        assert!(
+            stderr(&o).contains(&format!(
+                "interrupted: removing the stack {}; another Ctrl+C a second from now quits at once",
+                s.stack
+            )),
             "{}",
             text(&o)
         );
@@ -878,18 +902,73 @@ fn a_signal_during_a_removal_goes_on_to_remove() {
         "the old stack is removed and nothing starts: {}",
         text(&o)
     );
-
-    s.running(&root);
-    s.clear_calls();
-    let o = signalled(&s, &["server", "down"], "stop ", Signal::CtrlC);
     assert!(
-        s.left("containers").is_empty() && s.left("networks").is_empty(),
+        stderr(&o).contains(&format!(
+            "interrupted: finishing the removal of what was left of the stack {n}, and starting nothing; another Ctrl+C a second from now quits at once\n     Removed {n} (1 container, 1 network)\nNothing was started.\n",
+            n = s.stack
+        )),
         "{}",
         text(&o)
     );
-    assert_eq!(s.left("volumes"), ["fpkg-rp_data", "fpkg-rp_sqlite"]);
+
+    for (args, hint) in [
+        (
+            vec!["server", "down", "--volumes"],
+            "fpkg server down --volumes".to_string(),
+        ),
+        (
+            vec!["server", "down", "--volumes", "--stack", &s.stack],
+            format!("fpkg server down --stack {} --volumes", s.stack),
+        ),
+    ] {
+        s.running(&root);
+        s.clear_calls();
+        let o = signalled(&s, &args, "stop ", Signal::CtrlC);
+        assert!(
+            s.left("containers").is_empty() && s.left("networks").is_empty(),
+            "{}",
+            text(&o)
+        );
+        assert_eq!(
+            s.left("volumes"),
+            ["fpkg-rp_data", "fpkg-rp_sqlite"],
+            "a signal keeps the volumes: {}",
+            text(&o)
+        );
+        assert!(
+            !s.calls().iter().any(|c| c.starts_with("volume rm")),
+            "{:?}",
+            s.calls()
+        );
+        assert!(
+            stderr(&o).contains(&format!(
+                "interrupted: removing the containers and network of the stack {n}, and leaving its volumes; another Ctrl+C a second from now quits at once\n     Removed {n} (1 container, 1 network, 0 volumes)\nwarning: left the volumes of the stack {n} after the signal: fpkg-rp_data fpkg-rp_sqlite; {hint} deletes them, and what they hold is lost\n",
+                n = s.stack
+            )),
+            "{args:?}: {}",
+            text(&o)
+        );
+    }
 
     std::fs::remove_file(s.fake.join("stop-takes")).unwrap();
+    s.put("rm-takes", "3");
+    s.running(&root);
+    s.clear_calls();
+    let o = signalled(&s, &["server", "down"], "rm -f", Signal::CtrlCAgain);
+    assert!(
+        stderr(&o).ends_with(
+            "\nfpkg: quit at once; the docker command under way runs on, and fpkg server down removes what is left of the stack\n"
+        ),
+        "a second Ctrl+C a second later quits: {}",
+        text(&o)
+    );
+    let t = Instant::now();
+    while !s.left("containers").is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(10), "docker rm runs on");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(s.left("networks"), ["n1"], "what comes after it is left");
+
     s.put("rm-takes", "1");
     s.running(&root);
     s.clear_calls();
@@ -909,21 +988,74 @@ fn a_removal_that_fails_names_what_finishes_it() {
     let o = code(s.fpkg(&["server", "down"]), 1);
     assert!(
         stderr(&o).contains(&format!(
-            "docker rm failed: Error response from daemon: No such container: gone. Something else removed part of the stack {n} meanwhile. fpkg server down --stack {n} finishes the removal",
-            n = s.stack
+            "docker rm failed: Error response from daemon: No such container: gone. Something else removed part of the stack {} meanwhile. fpkg server down finishes the removal",
+            s.stack
         )),
         "{}",
         text(&o)
     );
     let o = code(s.fpkg(&["server", "down", "--volumes"]), 1);
     assert!(
+        stderr(&o).contains(
+            "fpkg server down --volumes finishes the removal, and what its volumes hold is lost"
+        ),
+        "{}",
+        text(&o)
+    );
+    let o = code(s.fpkg(&["server", "down", "--stack", &s.stack]), 1);
+    assert!(
         stderr(&o).contains(&format!(
-            "fpkg server down --stack {} --volumes finishes the removal, and what its volumes hold is lost",
+            "fpkg server down --stack {} finishes the removal",
             s.stack
+        )),
+        "the hint names the stack as the command did: {}",
+        text(&o)
+    );
+}
+
+#[test]
+fn a_signal_before_the_old_stack_is_removed_leaves_it() {
+    let s = Setup::new();
+    let root = s.root();
+    s.running(&root);
+    s.put("missing", "flux-dev:fpkg-");
+    s.put("during-build/ps-takes", "30");
+    let o = signalled_at(&s, &["server", "up"], "ps -a", 2, Signal::CtrlC);
+    assert_eq!(o.status.code(), Some(130), "{}", text(&o));
+    assert!(
+        stderr(&o).contains(&format!(
+            "interrupted: stopping, and leaving the stack {n} as it was; another Ctrl+C a second from now quits at once\nThe stack {n} is as it was, and nothing was started.\n",
+            n = s.stack
         )),
         "{}",
         text(&o)
     );
+    assert_eq!(s.left("containers"), ["c1"]);
+    assert_eq!(verbs(&s), ["build flux"], "{:?}", s.calls());
+    assert!(!s.calls().iter().any(|c| c.starts_with("stop ")));
+}
+
+#[test]
+fn a_docker_call_that_reads_ends_with_fpkg() {
+    let s = Setup::new();
+    s.put("ps-takes", "30");
+    let o = signalled_at(&s, &["server", "list"], "ps -a", 1, Signal::CtrlC);
+    assert_eq!(o.status.code(), None, "Ctrl+C ends list: {}", text(&o));
+    let pid = s.fake_file("ps.pid");
+    let t = Instant::now();
+    while Command::new("kill")
+        .args(["-0", pid.trim()])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+    {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "docker ps outlives fpkg"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
@@ -934,7 +1066,7 @@ fn a_stack_that_changes_while_the_image_is_built() {
     s.put("log", BOOTED);
     s.put("missing", "flux-dev:fpkg-");
     s.put_json(
-        "during-build/h1.json",
+        "during-build/containers/h1.json",
         &container(&s.stack, "h1", None, true, 27015),
     );
     let o = code(s.fpkg(&["server", "up"]), 2);

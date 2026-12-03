@@ -17,23 +17,31 @@ use super::super::{Ctx, exit};
 use super::{COMPOSE_ONEOFF, COMPOSE_PROJECT, COMPOSE_SERVICE, LABEL_PROJECT, SERVICE, signals};
 use crate::EXIT_FAILURE;
 
-/// How long a docker call may take, and what the error says of one that takes longer.
+/// How long a docker call may take, what the error says of one that takes longer, and
+/// whether the call runs in a process group of its own.
 #[derive(Clone, Copy, Debug)]
 pub struct Limit {
     pub time: Duration,
     pub late: &'static str,
+    /// A call in a process group of its own is not ended by a Ctrl+C typed in the
+    /// terminal or a signal to fpkg's group, and runs on when fpkg ends; any other ends
+    /// with fpkg.
+    pub own_group: bool,
 }
 
 /// A call that reads or changes the metadata of Docker.
 pub const METADATA: Limit = Limit {
     time: Duration::from_secs(30),
     late: "is the Docker daemon up?",
+    own_group: false,
 };
-/// Stopping and removing the containers, networks and volumes of a stack. Docker goes on
-/// with one that fpkg stops waiting for.
+/// A step of the removal of a stack: stopping or removing its containers, networks or
+/// volumes. fpkg decides what happens to it after Ctrl+C, and Docker goes on with one that
+/// fpkg stops waiting for.
 pub const REMOVAL: Limit = Limit {
     time: Duration::from_secs(90),
     late: "Docker may still be doing it",
+    own_group: true,
 };
 
 /// `docker` with `args`, printed under `-v`.
@@ -99,8 +107,7 @@ pub fn run_command(c: Command, what: &str, limit: Limit) -> Result<Output> {
 }
 
 /// `run_command`, which gives up on the command after Ctrl+C or SIGTERM when
-/// `interruptible`. The command runs in a process group of its own, so that a Ctrl+C typed
-/// in the terminal reaches only fpkg, which decides what happens to it.
+/// `interruptible`.
 fn run_until(
     mut c: Command,
     what: &str,
@@ -108,7 +115,9 @@ fn run_until(
     interruptible: bool,
 ) -> Result<Option<Output>> {
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    if limit.own_group {
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    }
     let mut child = c
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -121,6 +130,7 @@ fn run_until(
         if let Some(status) = child.try_wait()? {
             break status;
         }
+        signals::notice();
         if interruptible && signals::interrupted() {
             let _ = child.kill();
             let _ = child.wait();
@@ -212,6 +222,7 @@ pub fn wait_interruptible(child: &mut std::process::Child) -> Result<ExitStatus>
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
+        signals::notice();
         if signals::interrupted() {
             match asked {
                 None => {

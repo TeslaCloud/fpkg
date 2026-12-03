@@ -1,16 +1,22 @@
 //! Ctrl+C and SIGTERM while `fpkg server up`, `check` or `down` changes a stack. The first
 //! signal is noted, and the command winds down at its next step: `check` and `down` remove
-//! what they were removing, `up` starts nothing more. Another signal at least a second
-//! later ends the process at once. One that comes sooner counts as the same: `timeout`
-//! sends its signal to fpkg and then to its process group, and a Ctrl+C reaches fpkg and
-//! the children in its group together.
+//! what they were removing, `up` starts nothing more. A line on standard error says what
+//! fpkg finishes, once it notices the signal. Another signal at least a second later ends
+//! the process at once, after a fixed line. One that comes sooner counts as the same:
+//! `timeout` sends its signal to fpkg and then to its process group, and a Ctrl+C reaches
+//! fpkg and the children in its group together.
 
 use std::process::Child;
+use std::sync::Mutex;
 #[cfg(unix)]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+/// Whether the line that says what fpkg finishes has been printed.
+static TOLD: AtomicBool = AtomicBool::new(false);
+/// What fpkg finishes after a signal at the step under way.
+static FINISHING: Mutex<String> = Mutex::new(String::new());
 /// When the first signal came, in milliseconds of the monotonic clock (0: none yet).
 #[cfg(unix)]
 static FIRST: AtomicU64 = AtomicU64::new(0);
@@ -18,6 +24,10 @@ static FIRST: AtomicU64 = AtomicU64::new(0);
 /// How long after the first signal another one ends the process.
 #[cfg(unix)]
 const AGAIN_AFTER_MS: u64 = 1000;
+
+/// What the handler writes when another signal ends the process.
+#[cfg(unix)]
+const QUIT: &[u8] = b"\nfpkg: quit at once; the docker command under way runs on, and fpkg server down removes what is left of the stack\n";
 
 /// Whether a signal has come since `catch`.
 pub fn interrupted() -> bool {
@@ -46,10 +56,35 @@ extern "C" fn on_signal(_: libc::c_int) {
     match FIRST.compare_exchange(0, now, Ordering::SeqCst, Ordering::SeqCst) {
         Ok(_) => INTERRUPTED.store(true, Ordering::SeqCst),
         Err(first) if now.saturating_sub(first) >= AGAIN_AFTER_MS => {
-            // SAFETY: _exit is async-signal-safe.
-            unsafe { libc::_exit(130) };
+            // SAFETY: write and _exit are async-signal-safe, and QUIT is a static byte
+            // string.
+            unsafe {
+                libc::write(2, QUIT.as_ptr().cast(), QUIT.len());
+                libc::_exit(130);
+            }
         }
         Err(_) => {}
+    }
+}
+
+/// Sets what fpkg finishes after a signal from this step on, for the line `notice` prints.
+pub fn finishing(what: impl Into<String>) {
+    if let Ok(mut f) = FINISHING.lock() {
+        *f = what.into();
+    }
+}
+
+/// Once a signal has come, says on standard error, once, what fpkg finishes before it
+/// exits and that another Ctrl+C a second later quits at once.
+pub fn notice() {
+    if !interrupted() || TOLD.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let what = FINISHING.lock().map(|f| f.clone()).unwrap_or_default();
+    if what.is_empty() {
+        eprintln!("interrupted: another Ctrl+C a second from now quits at once");
+    } else {
+        eprintln!("interrupted: {what}; another Ctrl+C a second from now quits at once");
     }
 }
 
@@ -57,8 +92,8 @@ extern "C" fn on_signal(_: libc::c_int) {
 #[cfg(unix)]
 pub fn catch() {
     for signal in [libc::SIGINT, libc::SIGTERM] {
-        // SAFETY: the handler only touches atomics, reads the clock and calls _exit, all
-        // async-signal-safe.
+        // SAFETY: the handler only touches atomics, reads the clock, writes a static byte
+        // string and calls _exit, all async-signal-safe.
         unsafe {
             libc::signal(signal, on_signal as *const () as libc::sighandler_t);
         }

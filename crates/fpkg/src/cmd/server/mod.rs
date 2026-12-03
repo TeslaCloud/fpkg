@@ -76,14 +76,9 @@ const COMPOSE_ONEOFF: &str = "com.docker.compose.oneoff";
 /// The variables of the compose file that fpkg sets from the project and its settings.
 /// One that a setting leaves unset is taken out of the environment of Compose, so that
 /// only the `.env` file of the flux checkout and the defaults of the compose file apply.
-/// The gamemode and the directory of the project are given under the names of both
-/// versions of the compose file: `FLUX_PROJECT` and `FLUX_PROJECT_PATH`, and the
-/// `FLUX_SCHEMA` and `FLUX_SCHEMA_PATH` of a checkout of flux-ce that still reads those.
-pub const COMPOSE_VARIABLES: [&str; 8] = [
+pub const COMPOSE_VARIABLES: [&str; 6] = [
     "FLUX_PROJECT",
     "FLUX_PROJECT_PATH",
-    "FLUX_SCHEMA",
-    "FLUX_SCHEMA_PATH",
     "FLUX_PORT",
     "FLUX_ENV",
     "FLUX_MAP",
@@ -92,7 +87,7 @@ pub const COMPOSE_VARIABLES: [&str; 8] = [
 
 /// The variables of the `flux-server` script, which fpkg does not read, with what takes
 /// their place. Each that is set is named in a warning.
-pub const IGNORED_VARIABLES: [(&str, &str); 10] = [
+pub const IGNORED_VARIABLES: [(&str, &str); 8] = [
     ("FLUX_SERVER_PROJECT", "--stack <name> or FPKG_SERVER_STACK"),
     ("FLUX_CE", "--flux <dir>, or fpkg link <dir> in the project"),
     ("FLUX_PORT", "--port <port> or FPKG_SERVER_PORT"),
@@ -106,12 +101,7 @@ pub const IGNORED_VARIABLES: [(&str, &str); 10] = [
         "FLUX_PROJECT",
         "the gamemode is the project's; --project <dir> names it",
     ),
-    (
-        "FLUX_SCHEMA",
-        "the gamemode is the project's; --project <dir> names it",
-    ),
     ("FLUX_PROJECT_PATH", "--project <dir>"),
-    ("FLUX_SCHEMA_PATH", "--project <dir>"),
 ];
 
 pub fn run(ctx: &Ctx, action: ServerCmd) -> Result<()> {
@@ -673,9 +663,7 @@ pub fn compose_env(
     let root = root.to_string_lossy().into_owned();
     vec![
         ("FLUX_PROJECT", Some(id.to_string())),
-        ("FLUX_PROJECT_PATH", Some(root.clone())),
-        ("FLUX_SCHEMA", Some(id.to_string())),
-        ("FLUX_SCHEMA_PATH", Some(root)),
+        ("FLUX_PROJECT_PATH", Some(root)),
         ("FLUX_PORT", Some(port.to_string())),
         ("FLUX_ENV", Some(s.env.as_str().to_string())),
         ("FLUX_MAP", s.map.clone()),
@@ -1161,29 +1149,53 @@ pub fn inputs_hash(build: &docker::BuildModel) -> String {
 }
 
 /// `fpkg server up` and `fpkg server check` (which removes what it started afterwards).
-/// Ctrl+C or SIGTERM ends the step under way: before the stack starts nothing more
-/// happens, during the wait `up` leaves the stack as it is and `check` removes it, and the
-/// exit code is 130.
+/// Ctrl+C or SIGTERM ends the step under way, and the exit code is 130: before the
+/// removal of what is left of the stack, the stack stays as it was; once that removal has
+/// begun, it is finished and nothing is started; during the start or the wait, `up` leaves
+/// the stack as it is and `check` removes it.
 fn up(ctx: &Ctx, start: &ServerStart, check: bool) -> Result<()> {
     let plan = Plan::new(ctx, start, false)?;
     let name = &plan.settings.stack;
     let root = &plan.project.root;
+    let explicit = start.stack.stack.is_some();
     claim(name, root, &plan.stack)?;
     signals::catch();
+    signals::finishing(format!("stopping, and leaving the stack {name} as it was"));
     let prepared = prepare_images(ctx, &plan);
     if signals::interrupted() {
-        return Err(exit_silent(EXIT_INTERRUPTED));
+        return Err(untouched(ctx, name));
     }
     prepared?;
-    let stack = Stack::of(ctx, name)?;
+    let stack = Stack::of(ctx, name);
+    if signals::interrupted() {
+        return Err(untouched(ctx, name));
+    }
+    let stack = stack?;
     claim(name, root, &stack).map_err(|e| changed_meanwhile(name, e))?;
     create_mount_points(&plan.project)?;
-    if !stack.is_empty() {
-        remove(ctx, name, &stack, &[])?;
-    }
     if signals::interrupted() {
-        return Err(exit_silent(EXIT_INTERRUPTED));
+        return Err(untouched(ctx, name));
     }
+    if !stack.is_empty() {
+        signals::finishing(format!(
+            "finishing the removal of what was left of the stack {name}, and starting nothing"
+        ));
+        let (containers, networks, _) = remove(ctx, name, explicit, &stack, &[])?;
+        if signals::interrupted() {
+            signals::notice();
+            removed(ctx, name, containers, networks, None);
+            ctx.out.note("Nothing was started.");
+            return Err(exit_silent(EXIT_INTERRUPTED));
+        }
+    }
+    signals::finishing(if check {
+        format!("stopping docker compose up, then removing what it started of the stack {name}")
+    } else {
+        format!(
+            "stopping docker compose up, and leaving what it started of the stack {name} ({} removes it)",
+            down_command(name, explicit, false)
+        )
+    });
     ctx.out.status(
         "Starting",
         &format!(
@@ -1197,6 +1209,14 @@ fn up(ctx: &Ctx, start: &ServerStart, check: bool) -> Result<()> {
     );
     let composed = plan.compose(ctx, &up_args(plan.settings.db), "quiet", false);
     let started = Stack::of(ctx, name);
+    signals::finishing(if check {
+        format!("removing the stack {name}")
+    } else {
+        format!(
+            "leaving the stack {name} as it is ({} removes it)",
+            down_command(name, explicit, false)
+        )
+    });
     let result = match (composed, &started) {
         (Err(e), _) => Err(e),
         (Ok(()), _) if signals::interrupted() => Ok(EXIT_INTERRUPTED),
@@ -1206,13 +1226,51 @@ fn up(ctx: &Ctx, start: &ServerStart, check: bool) -> Result<()> {
             wait(ctx, name, stack, start.timeout, Some(extra))
         }
     };
+    signals::notice();
     if check {
-        clean_up(ctx, name, root, started.ok().as_ref())?;
+        clean_up(ctx, name, explicit, root, started.ok().as_ref())?;
     }
     if signals::interrupted() {
         return Err(exit_silent(EXIT_INTERRUPTED));
     }
     status(result?)
+}
+
+/// The end of `up` after Ctrl+C or SIGTERM before it changed the stack.
+fn untouched(ctx: &Ctx, name: &str) -> anyhow::Error {
+    signals::notice();
+    ctx.out.note(&format!(
+        "The stack {name} is as it was, and nothing was started."
+    ));
+    exit_silent(EXIT_INTERRUPTED)
+}
+
+/// `fpkg server down` for the stack `name`, with `--stack` when the user named it so, and
+/// with `--volumes`.
+fn down_command(name: &str, explicit: bool, volumes: bool) -> String {
+    let mut c = "fpkg server down".to_string();
+    if explicit {
+        c.push_str(" --stack ");
+        c.push_str(name);
+    }
+    if volumes {
+        c.push_str(" --volumes");
+    }
+    c
+}
+
+/// The line that says what was removed of the stack `name`, and how many volumes when
+/// `volumes` is given; nothing when nothing was.
+fn removed(ctx: &Ctx, name: &str, containers: usize, networks: usize, volumes: Option<usize>) {
+    if containers + networks + volumes.unwrap_or(0) == 0 {
+        return;
+    }
+    let mut parts = vec![count(containers, "container"), count(networks, "network")];
+    if let Some(v) = volumes {
+        parts.push(count(v, "volume"));
+    }
+    ctx.out
+        .status("Removed", &format!("{name} ({})", parts.join(", ")));
 }
 
 /// `claim`'s error for a stack that changed between the first look and the start.
@@ -1232,9 +1290,20 @@ fn changed_meanwhile(name: &str, e: anyhow::Error) -> anyhow::Error {
 /// What `check` does at the end: removes the containers and networks that the listing of
 /// `started`, taken right after its `compose up`, holds, once Docker still says that they
 /// are fpkg's for this project. Without that listing (it failed), it removes what the
-/// current listing holds, after the same check.
-fn clean_up(ctx: &Ctx, name: &str, root: &Path, started: Option<&Stack>) -> Result<()> {
-    let left = Stack::of(ctx, name).map_err(|e| unfinished(name, false, e))?;
+/// current listing holds, after the same check. A listing that fails after Ctrl+C, which
+/// reaches its docker call as well, is tried once more.
+fn clean_up(
+    ctx: &Ctx,
+    name: &str,
+    explicit: bool,
+    root: &Path,
+    started: Option<&Stack>,
+) -> Result<()> {
+    let left = match Stack::of(ctx, name) {
+        Err(_) if signals::interrupted() => Stack::of(ctx, name),
+        listed => listed,
+    }
+    .map_err(|e| unfinished(name, explicit, false, e))?;
     match left.owner() {
         Owner::Nobody => return Ok(()),
         Owner::Fpkg(r) if r == root => {}
@@ -1256,33 +1325,26 @@ fn clean_up(ctx: &Ctx, name: &str, root: &Path, started: Option<&Stack>) -> Resu
         networks: ours(&left.networks, started.map(|s| s.networks.as_slice())),
         volumes: Vec::new(),
     };
-    let (containers, networks, _) = remove(ctx, name, &only, &[])?;
-    if containers + networks > 0 {
-        ctx.out.status(
-            "Removed",
-            &format!(
-                "{name} ({}, {})",
-                count(containers, "container"),
-                count(networks, "network")
-            ),
-        );
-    }
+    let (containers, networks, _) = remove(ctx, name, explicit, &only, &[])?;
+    removed(ctx, name, containers, networks, None);
     Ok(())
 }
 
-/// Removes the containers of `stack`, its networks and the volumes `volumes`. It stops the
-/// servers first, then the databases they depend on; Ctrl+C or SIGTERM ends that stop, and
-/// the removal goes on with `rm -f`. The docker calls run in a
-/// process group of their own, so that a Ctrl+C typed in the terminal does not end them.
-/// Removing a container removes its anonymous volumes, never a named one. A removal that
-/// fails names the command that finishes it.
+/// Removes the containers of `stack`, its networks and the volumes `volumes`, and returns
+/// how many of each it removed. It stops the servers first, then the databases they depend
+/// on; Ctrl+C or SIGTERM ends that stop, the removal goes on with `rm -f`, and the volumes
+/// stay. The docker calls run in a process group of their own, so that a Ctrl+C typed in
+/// the terminal does not end them. Removing a container removes its anonymous volumes,
+/// never a named one. A removal that fails names the command that finishes it, with
+/// `--stack` when `explicit`.
 fn remove(
     ctx: &Ctx,
     name: &str,
+    explicit: bool,
     stack: &Stack,
     volumes: &[&Resource],
 ) -> Result<(usize, usize, usize)> {
-    let fail = |e: anyhow::Error| unfinished(name, !volumes.is_empty(), e);
+    let fail = |e: anyhow::Error| unfinished(name, explicit, !volumes.is_empty(), e);
     let (servers, others): (Vec<&Resource>, Vec<&Resource>) = stack
         .containers
         .iter()
@@ -1309,6 +1371,7 @@ fn remove(
             Some(_) => {}
         }
     }
+    signals::notice();
     if !stack.containers.is_empty() {
         let mut args = vec!["rm".to_string(), "-f".into(), "-v".into()];
         args.extend(stack.containers.iter().map(|c| c.id.clone()));
@@ -1319,29 +1382,34 @@ fn remove(
         args.extend(stack.networks.iter().map(|n| n.id.clone()));
         run_quietly(ctx, &args).map_err(fail)?;
     }
-    if !volumes.is_empty() {
-        let mut args = vec!["volume".to_string(), "rm".into()];
-        args.extend(volumes.iter().map(|v| v.id.clone()));
-        run_quietly(ctx, &args).map_err(fail)?;
+    signals::notice();
+    if volumes.is_empty() || signals::interrupted() {
+        return Ok((stack.containers.len(), stack.networks.len(), 0));
     }
+    signals::finishing(format!(
+        "finishing the deletion of the volumes of the stack {name}"
+    ));
+    let mut args = vec!["volume".to_string(), "rm".into()];
+    args.extend(volumes.iter().map(|v| v.id.clone()));
+    run_quietly(ctx, &args).map_err(fail)?;
     Ok((stack.containers.len(), stack.networks.len(), volumes.len()))
 }
 
 /// The error of a removal of the stack `name` that did not finish, with the command that
-/// finishes it, and exit 130 when Ctrl+C or SIGTERM has come.
-fn unfinished(name: &str, volumes: bool, e: anyhow::Error) -> anyhow::Error {
+/// finishes it (with `--stack` when `explicit`), and exit 130 when Ctrl+C or SIGTERM has
+/// come.
+fn unfinished(name: &str, explicit: bool, volumes: bool, e: anyhow::Error) -> anyhow::Error {
     let text = format!("{e:#}");
     let meanwhile = if text.to_ascii_lowercase().contains("no such") {
         format!(" Something else removed part of the stack {name} meanwhile.")
     } else {
         String::new()
     };
+    let command = down_command(name, explicit, volumes);
     let finish = if volumes {
-        format!(
-            "fpkg server down --stack {name} --volumes finishes the removal, and what its volumes hold is lost"
-        )
+        format!("{command} finishes the removal, and what its volumes hold is lost")
     } else {
-        format!("fpkg server down --stack {name} finishes the removal")
+        format!("{command} finishes the removal")
     };
     let code = if signals::interrupted() {
         EXIT_INTERRUPTED
@@ -1398,9 +1466,9 @@ fn spawn_merged(
 }
 
 /// Follows the log of the server since it started until Flux has booted and been quiet
-/// for a while, until `timeout`, or until Ctrl+C during `check`, then prints how the boot
-/// went and the report, with `extra` in the JSON. Returns 1 when it did not boot or the
-/// log has errors or warnings.
+/// for a while, until `timeout`, or until Ctrl+C or SIGTERM during `up` or `check`, then
+/// prints how the boot went and the report, with `extra` in the JSON. Returns 1 when it
+/// did not boot or the log has errors or warnings.
 fn wait(ctx: &Ctx, name: &str, stack: &Stack, timeout: f64, extra: Option<Value>) -> Result<u8> {
     let server = server_of(name, stack)?;
     let started = started_at(server);
@@ -1450,6 +1518,7 @@ fn wait(ctx: &Ctx, name: &str, stack: &Stack, timeout: f64, extra: Option<Value>
             }
         }
     }
+    signals::notice();
     let _ = child.kill();
     let _ = child.wait();
     while let Ok(chunk) = rx.try_recv() {
@@ -1749,22 +1818,29 @@ fn down(ctx: &Ctx, t: &Target, volumes: bool) -> Result<()> {
         guard_checkout(t, root, "down", "remove its containers and network")?;
     }
     signals::catch();
+    signals::finishing(if doomed.is_empty() {
+        format!("finishing the removal of the stack {name}")
+    } else {
+        format!("removing the containers and network of the stack {name}, and leaving its volumes")
+    });
     let only = Stack {
         containers: stack.containers.clone(),
         networks: stack.networks.clone(),
         volumes: Vec::new(),
     };
-    let (containers, networks, removed) = remove(ctx, name, &only, &doomed)?;
-    if containers + networks + removed == 0 {
+    let (containers, networks, deleted) = remove(ctx, name, t.explicit, &only, &doomed)?;
+    if containers + networks + deleted == 0 && doomed.is_empty() {
         ctx.out
             .note(&format!("the stack {name} has nothing to remove"));
     } else {
-        let mut parts = vec![count(containers, "container"), count(networks, "network")];
-        if volumes {
-            parts.push(count(removed, "volume"));
-        }
-        ctx.out
-            .status("Removed", &format!("{name} ({})", parts.join(", ")));
+        removed(ctx, name, containers, networks, volumes.then_some(deleted));
+    }
+    if deleted < doomed.len() {
+        let left = names(&doomed);
+        ctx.out.warn(&format!(
+            "left the volumes of the stack {name} after the signal: {left}; {} deletes them, and what they hold is lost",
+            down_command(name, t.explicit, true)
+        ));
     }
     if volumes && !foreign.is_empty() {
         let foreign = names(&foreign);
@@ -1803,8 +1879,8 @@ fn build(ctx: &Ctx, flag: Option<&Path>, extra: &[String]) -> Result<()> {
                 .iter()
                 .map(|v| {
                     let value = match *v {
-                        "FLUX_PROJECT" | "FLUX_SCHEMA" => Some(p.id.clone()),
-                        "FLUX_PROJECT_PATH" | "FLUX_SCHEMA_PATH" => Some(root.clone()),
+                        "FLUX_PROJECT" => Some(p.id.clone()),
+                        "FLUX_PROJECT_PATH" => Some(root.clone()),
                         _ => None,
                     };
                     (*v, value)

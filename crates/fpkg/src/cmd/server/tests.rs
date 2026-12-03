@@ -747,8 +747,6 @@ fn compose_gets_the_project_and_the_settings() {
         [
             ("FLUX_PROJECT", Some("hl2rp".to_string())),
             ("FLUX_PROJECT_PATH", Some("/src/hl2rp".to_string())),
-            ("FLUX_SCHEMA", Some("hl2rp".to_string())),
-            ("FLUX_SCHEMA_PATH", Some("/src/hl2rp".to_string())),
             ("FLUX_PORT", Some("27125".to_string())),
             ("FLUX_ENV", Some("development".to_string())),
             ("FLUX_MAP", None),
