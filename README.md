@@ -7,8 +7,9 @@ zip archives, resolves and locks dependencies with version constraints, installs
 packages from a registry into `packages/`, verifies them against the lockfile, and
 publishes them to the registry at `fluxpkg.dev`. It also links local checkouts in place
 of registry packages, copies the packages' game content and binary modules into a
-Garry's Mod server, and runs the tasks the packages define (`fpkg db:migrate`) in a
-Garry's Mod server-side Lua runtime of its own, without starting the game.
+Garry's Mod server, runs the tasks the packages define (`fpkg db:migrate`) in a Garry's
+Mod server-side Lua runtime of its own, without starting the game, and runs a project on a
+development server in Docker (`fpkg server up`), with a report of the Lua errors of its boot.
 
 | Path | What it is |
 | --- | --- |
@@ -18,6 +19,7 @@ Garry's Mod server-side Lua runtime of its own, without starting the game.
 | `crates/fpkg/templates` | The files `fpkg new` writes, embedded into the binary, with `{{id}}`-style placeholders |
 | `tests/fixtures/flux-ce` | The 17 `packagespec.lua` files of flux-ce (the root one is the package `flux`) with stand-in files, used by every test |
 | `tests/fixtures/tasks` | A gamemode project with task files in itself and in a package, for the e2e tests of tasks |
+| `tests/fixtures/server` | Logs of the development server, with the reports of their Lua errors and warnings |
 | `tests/conformance` | The registry conformance suite |
 | `tests/sandbox` | Hostile specs against the process evaluator |
 | `tests/e2e` | End-to-end tests of the CLI |
@@ -620,6 +622,122 @@ byte for byte as gmsv_file does, keeping the case of names (and not finding a na
 another case) and refusing the names gmsv_file refuses (`..`, `:`, `\`, `$`, `~`, `%`, a
 leading `/`).
 
+### Development server
+
+`fpkg server` runs a gamemode project on a Garry's Mod dedicated server in Docker, for
+development: the project and each of its packages are mounted into the container from where
+they are on the host, so that the Lua refresh of the server picks up what you save.
+
+```sh
+fpkg server up                   # start the server, wait for Flux, report the Lua errors of the boot
+fpkg server up --db postgres     # with a PostgreSQL server (--db mariadb: MariaDB)
+fpkg server console status       # a command in the server console, and what it answers
+fpkg server console lua_run 'print(engine.ActiveGamemode())'
+fpkg server errors               # the report of the log since the server started
+fpkg server logs -f
+fpkg server check                # up, the report, down: exit 1 on a Lua error or warning
+fpkg server down --volumes       # also delete the databases
+```
+
+The stack is the one Flux defines for development: fpkg drives the `docker-compose.yml` of
+the flux checkout that the project's `packages/flux` resolves to (`fpkg link ../flux-ce`), with
+its `docker-compose.override.yml` when there is one, through the `docker` CLI, so Docker with
+Compose is all it needs. The image is built from the checkout's `Dockerfile.dev`, whose entry
+point writes the database and environment settings of the container into the project's
+`config/` inside the container. A flux installed from the registry does not ship these files:
+link a checkout, or name one with `--flux <dir>` (a worktree of flux-ce, say), which takes the
+place of `packages/flux` for that stack without changing the link. On top of the checkout's
+compose files fpkg gives Compose an override of its own on standard input, which
+
+- mounts every entry of `packages/` but `flux` (which the compose file mounts) at its place in
+  the container, from the folder it resolves to on the host: a link made by `fpkg link` points
+  outside the container, so the folder is mounted, not the link. A link that leads nowhere is
+  an error (exit 2), since the server would miss the package;
+- keeps the SQLite database in a volume of the stack instead of the checkout's `docker/sqlite/`;
+- labels the server container and the network of the stack with the project directory.
+
+**Stacks.** Each stack is a Compose project of its own, `fpkg-<project id>` unless `--stack`
+or `[server] stack` names another, so that several run side by side, each on its own port
+(`--port`; 27115 unless set, so that a stack does not take 27015). fpkg works only on stacks it
+started: `up`, `check`, `down` and `console` refuse (exit 2) a stack whose container and network
+lack its label, such as one started by hand with `docker compose up`, and `up` and `check`
+refuse to replace a stack of the same name that runs another project directory, which `down`
+removes. `errors`, `wait` and `logs` read any stack. `fpkg server list` shows the stacks fpkg
+started, running or not, with their port, database and project.
+
+**Commands.**
+
+- `up` removes what is left of the stack (its containers and network; the volumes stay),
+  creates `config/` and `packages/` in the project when they are missing (Docker would create
+  them owned by root), starts the stack (`docker compose up -d`, with the profile of the
+  database) and waits as `wait` does. `--db` is `sqlite`, `postgres` or `mariadb`; `--map` and
+  `--workshop-collection` (empty for none) set what the server starts on and mounts.
+- `wait [--timeout S]` follows the log since the server started until Flux prints `Boot
+  complete in` and is quiet for 5 seconds, or until the timeout (300 seconds). It prints the
+  line in which the entry point names the project, the environment and the database adapter,
+  then the boot line, or `Flux did not boot: the server stopped.` (or `timed out after 300s`)
+  with the last 30 lines of the log, then a blank line and the report.
+- `errors` prints the report of the log since the server started. The report is `No Lua errors
+  or lua_shared warnings.`, or `N Lua error(s), M lua_shared warning(s):` and each one after a
+  blank line, in the order they first appear; one that repeats is listed once, with `(n times)`
+  under it. A Lua error is an `[ERROR]` block with its stack, or text that Flux's `ErrorNoHalt`
+  prints on a red background, with the stack after it. A warning is a line that starts with
+  `lua_shared: ` or `NL: ` (after an optional `#`), but not the lines in which lua_shared names
+  its environment or runs a changed gamemode file again, or a `<file>:<line>:<column>:
+  warning: ` line.
+- `console [--idle S] <command...>` types the command into the server console through the
+  attach endpoint of the Docker API, followed by the `echo` of a marker, and prints what the
+  console printed up to the marker (without the echo of the typed lines and without escape
+  sequences), plus what follows until the console has been quiet for `--idle` seconds (1),
+  which catches answers that come from database callbacks. Every word after the options is the
+  command's, as with `fpkg run`. It fails when the marker does not come within 15 seconds, and
+  needs a Docker daemon on a Unix socket (the endpoint of the current Docker context), so not
+  on Windows.
+- `logs [-f]` prints the log since the server started, without escape sequences and carriage
+  returns; the words after the options go to `docker logs` (`--tail 50`, `--timestamps`).
+- `check` is `up` followed by the removal of the stack (its volumes stay), with the exit code
+  of `up`. The stack is removed when `docker compose up` fails as well.
+- `down [--volumes]` stops the server, then the database containers, and removes them and the
+  network of the stack; `--volumes` also removes its volumes: the databases, the server's data
+  and the Workshop downloads.
+- `build [--flux DIR] [args...]` builds the development image (`docker compose build`, with
+  the words after the options: `--no-cache-filter lua_shared` downloads the newest build of
+  Flux's `lua_shared.so`). The image is shared by every stack.
+
+Exit codes: `up`, `check`, `wait` and `errors` exit 1 when the log has a Lua error or a
+lua_shared warning, or the server did not boot; any command exits 1 when the stack is not up,
+the server is not running, a Docker command fails or the console does not answer, and 2 for a
+usage error: a stack fpkg did not start, a project that is not a gamemode or has no flux
+checkout, a link that leads nowhere. With `--json`, `up`, `check`, `wait` and `errors` print
+`{stack, boot, report}` (`boot` with `booted`, `start`, `boot`, `reason` and `tail`, `report`
+with `errors`, `warnings` and `entries` of `kind`, `text` and `count`), `console` prints
+`{stack, command, answer, complete}` and `list` a list of stacks.
+
+**Settings.** Each comes from its flag, else the `[server]` key of the configuration (see
+[Configuration](#configuration); an environment variable `FPKG_SERVER_<KEY>` overrides the
+files), else its default:
+
+| Setting | Flag | `[server]` key | Default |
+| --- | --- | --- | --- |
+| The stack (a Compose project name) | `--stack` | `stack` | `fpkg-<project id>` |
+| The port on the host | `--port` | `port` | 27115 |
+| The database | `--db` | `db` | `sqlite` |
+| The environment of Flux | `--env` | `env` | `development` |
+| The map | `--map` | `map` | the compose file's, `gm_construct` |
+| The Workshop collection, empty for none | `--workshop-collection` | `workshop_collection` | the compose file's |
+| The flux checkout | `--flux` | | where `packages/flux` resolves |
+
+The project gives the gamemode and the directory that are mounted (passed to Compose as
+`FLUX_PROJECT` and `FLUX_PROJECT_PATH`, and as `FLUX_SCHEMA` and `FLUX_SCHEMA_PATH` for a
+checkout of flux-ce that reads those). fpkg sets these variables of the compose file and
+`FLUX_PORT`, `FLUX_ENV`, `FLUX_MAP` and `FLUX_WORKSHOP_COLLECTION` itself, and takes the ones a
+setting leaves unset out of the environment of Compose, so that the checkout's `.env` file and
+the defaults of the compose file apply rather than whatever the shell has; it drops
+`COMPOSE_PROFILES` too, so that `--db` alone picks the database. Other variables, such as
+`FLUX_UID`, reach Compose from the environment. A project's `.fpkg/config.toml` is the place for
+what every developer of the project shares (`map`, `workshop_collection`), the user config and
+the environment for what is one machine's or one agent's (`stack`, `port`).
+
 ### Commands
 
 ```
@@ -654,6 +772,16 @@ fpkg mirror <registry-url> <dir> copy the registry packages of this project's fp
 fpkg completions <shell>         print the completion script of bash, zsh, fish, elvish or powershell
 fpkg tasks [--all] [pattern]     the tasks of the project's taskspec.lua files, with descriptions (and prerequisites, for an exact name)
 fpkg run <task> [words...]       run a task (fpkg's flags before its name); fpkg <task> [words...] is the same
+fpkg server up [--db d] [--stack s] [--port n] [--map m] [--workshop-collection id] [--flux dir] [--timeout s]
+                                 start the development server afresh, wait for Flux, report Lua errors and warnings
+fpkg server wait [--timeout s]   follow the log until Flux has booted, then report
+fpkg server errors               report the Lua errors and warnings of the log since the server started
+fpkg server logs [-f] [args...]  the log since the server started, without colors
+fpkg server console [--idle s] <command...>  type a command into the server console, print its answer
+fpkg server check [...]          up, report, down
+fpkg server down [--volumes]     stop and remove the stack (and its volumes)
+fpkg server build [--flux dir] [args...]  build the development image (docker compose build)
+fpkg server list                 the stacks fpkg server started: stack, state, port, database, project
 ```
 
 `fpkg <command> --help` lists the options of a command first, then the global ones.
@@ -674,7 +802,8 @@ takes it.
 
 Global flags: `--project <dir>`, `--server <dir>`, `--registry <url>`, `--env
 production|development|test` (what `IS_DEVELOPMENT`, `IS_TEST` and `IS_PRODUCTION` say
-in the spec sandbox, production when it is not given; tasks see it as `fpkg.env`), `--offline` (the cache only; a `file://` registry, such as a mirror,
+in the spec sandbox, production when it is not given; tasks see it as `fpkg.env`; for `fpkg
+server`, the environment of Flux on the server, development when it is not given), `--offline` (the cache only; a `file://` registry, such as a mirror,
 is still read), `--json` (machine-readable output; for several projects of a server, one
 object with a `projects` list), `-q`/`-v`, `--color auto|always|never` (stderr and stdout
 are colored when each is a terminal).
@@ -744,6 +873,14 @@ timeout_seconds = 30
 
 [pack]
 compression = 6
+
+[server]
+stack = "fpkg-hl2rp"
+port = 27115
+db = "sqlite"
+env = "development"
+map = "gm_construct"
+workshop_collection = "1683881254"
 ```
 
 Environment variables are `FPKG_<SECTION>_<KEY>` (`FPKG_NET_RETRIES`), with the short
@@ -767,6 +904,10 @@ HTTPS, or plain HTTP to `localhost`/`127.0.0.1`.
 cargo test                                  # unit tests, conformance against a file:// registry, e2e
 cargo clippy --all-targets
 ```
+
+The e2e tests of `fpkg server` run it against a stand-in for the `docker` CLI (a shell script
+first in `PATH` that records how it is called and answers from files), so they need no
+Docker; its log reading is checked against logs and reports in `tests/fixtures/server/`.
 
 The conformance suite always runs against a `FileRegistry` and against a small
 reference HTTP server (`tests/support/mock_registry.rs`). `cargo test -p fpkg-core
