@@ -1,0 +1,265 @@
+gmsv_pg is not installed in the project checkout: using the gmsv_pg package of the image.
+Starting the "hl2rp" project in the development environment, database adapter: sqlite
+Auto detecting CPU
+Using default binary: ./bin/linux64/srcds
+LD_LIBRARY_PATH=/home/steam/flux_server/bin/linux64:.:bin/linux64:linux64:
+
+Console initialized.
+#Failed to load /home/steam/flux_server/bin/linux64/stdshader_dbg.so: (null)
+#Failed to load stdshader_dbg.so: (null)
+#Failed to load /home/steam/flux_server/bin/linux64/stdshader_dx6.so: (null)
+#Failed to load stdshader_dx6.so: (null)
+#Failed to load /home/steam/flux_server/bin/linux64/stdshader_dx7.so: (null)
+#Failed to load stdshader_dx7.so: (null)
+#Failed to load /home/steam/flux_server/bin/linux64/stdshader_dx8.so: (null)
+#Failed to load stdshader_dx8.so: (null)
+#Failed to load /home/steam/flux_server/bin/linux64/stdshader_dx9.so: (null)
+#Failed to load stdshader_dx9.so: (null)
+#Failed to load /home/steam/flux_server/bin/linux64/game_shader_dx6.so: (null)
+#Failed to load /home/steam/flux_server/garrysmod/bin/game_shader_dx6.so: (null)
+#Failed to load game_shader_dx6.so: (null)
+#Failed to load /home/steam/flux_server/bin/linux64/game_shader_dx7.so: (null)
+#Failed to load /home/steam/flux_server/garrysmod/bin/game_shader_dx7.so: (null)
+#Failed to load game_shader_dx7.so: (null)
+#Failed to load /home/steam/flux_server/bin/linux64/game_shader_dx8.so: (null)
+#Failed to load /home/steam/flux_server/garrysmod/bin/game_shader_dx8.so: (null)
+#Failed to load game_shader_dx8.so: (null)
+#Failed to load /home/steam/flux_server/bin/linux64/game_shader_dx9.so: (null)
+#Failed to load /home/steam/flux_server/garrysmod/bin/game_shader_dx9.so: (null)
+#Failed to load game_shader_dx9.so: (null)
+#Failed to load /home/steam/flux_server/bin/linux64/game_shader_generic_garrysmod.so: (null)
+#Failed to load /home/steam/flux_server/garrysmod/bin/game_shader_generic_garrysmod.so: (null)
+#Failed to load game_shader_generic_garrysmod.so: (null)
+#Game.so loaded for "My Garry's Mod Server"
+Setting breakpad minidump AppID = 4000
+Initializing Steam libraries for Workshop..
+[S_API] SteamAPI_Init(): Loaded local 'steamclient.so' OK.
+SteamInternal_SetMinidumpSteamID:  Caching Steam ID:  76561197960265728 [API loaded no]
+lua_shared: development (FLUX_ENV)
+[38;2;255;255;90mWS: 'cfg/srcds_workshop_ids.txt' does not exist, not loading any Workshop IDs from disk
+[39m[38;2;90;255;255mWS: Waiting for Steam to log us in[39m[38;2;90;255;255m.[39m[38;2;90;255;255m.[39m[38;2;90;255;255m.[39m[38;2;90;255;255m.[39m
+[38;2;90;255;255mWS: Fetching collection info...
+[39m[38;2;255;255;90mProcessing collection 1683881254...
+[39m[38;2;90;255;255m   Collection 'Flux Alpha Addons' (11 items)
+[39m[38;2;90;255;255m   Retrieving item details...
+[39m  [38;2;90;255;90m 11 new addon(s)[39m
+[38;2;90;255;255mWS: Finished!
+
+[39m[38;2;90;255;255mWS: Processing 11 addons...
+[38;2;255;255;90mProcessing addon 11: Metropolice Pack (104491619)...
+[39m[38;2;90;255;90m   Mounted!
+[39m[38;2;255;255;90mProcessing addon 10: Easy Animation Tool (104604709)...
+[39m[38;2;90;255;90m   Mounted!
+[39m[38;2;255;255;90mProcessing addon 9: Model Manipulator (105920435)...
+[39m[38;2;90;255;90m   Mounted!
+[39m[38;2;255;255;90mProcessing addon 8: No Collide World (114297900)...
+[39m[38;2;90;255;90m   Mounted!
+[39m[38;2;255;255;90mProcessing addon 7: C24 Civil Protection Model (1119769089)...
+[39m[38;2;90;255;90m   Mounted!
+[39m[38;2;255;255;90mProcessing addon 6: Flux Content (1518849094)...
+[39m[38;2;90;255;90m   Mounted!
+[39m[38;2;255;255;90mProcessing addon 5: C24 V2 Content Pack (1538414989)...
+[39m[38;2;90;255;90m   Mounted!
+[39m[38;2;255;255;90mProcessing addon 4: rp_city24_v2 (1542655022)...
+[39m[38;2;90;255;90m   Mounted!
+[39m[38;2;255;255;90mProcessing addon 3: Flux HL2RP Content (1657745375)...
+[39m[38;2;90;255;90m   Mounted!
+[39m[38;2;255;255;90mProcessing addon 2: TeslaCloud Server HL2RP Playermodels - Materials (1867886909)...
+[39m[38;2;90;255;90m   Mounted!
+[38;2;255;255;90mProcessing addon 1: TeslaCloud Server HL2RP Playermodels (1867887605)...
+[39m[38;2;90;255;90m   Mounted!
+[39m[38;2;90;255;255mWS: Finished!
+[39m[38;2;90;255;255mWS: Cleaning up unused files in /cache/srcds/..
+[39m[38;2;90;255;255mWS: Finished cleanup!
+[39mExtracted 'resource/fonts/exo2-black.ttf' from workshop addon
+Extracted 'resource/fonts/exo2-bold.ttf' from workshop addon
+Extracted 'resource/fonts/exo2-eb.ttf' from workshop addon
+Extracted 'resource/fonts/exo2-el.ttf' from workshop addon
+Extracted 'resource/fonts/exo2-m.ttf' from workshop addon
+Extracted 'resource/fonts/exo2-r.ttf' from workshop addon
+Extracted 'resource/fonts/exo2-sb.ttf' from workshop addon
+Extracted 'resource/fonts/exo2-t.ttf' from workshop addon
+Extracted 'resource/fonts/fontawesome5112.ttf' from workshop addon
+Extracted 'resource/fonts/gameicons10.ttf' from workshop addon
+Extracted 'resource/fonts/kellyslab.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-b.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-bi.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-bk.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-bki.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-eb.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-ebi.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-el.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-eli.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-i.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-l.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-li.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-m.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-mi.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-sb.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-sbi.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-t.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat-ti.ttf' from workshop addon
+Extracted 'resource/fonts/montserrat.ttf' from workshop addon
+Mounted 11 of 11 workshop addons!
+Unknown command "cl_cmdrate"
+Unknown command "cl_updaterate"
+Changing gamemode to HL2 RP (hl2rp)
+Network: IP 172.25.0.2, mode MP, dedicated Yes, ports 27015 SV / 41543 CL
+[38;2;156;241;255mFlux core version 0.9.0 (Root Beer)[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mEnvironment: development[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mReading and loading project dependencies from gamemodes/hl2rp/hl2rp.yml[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mProject plugins: 3dtexts, chatbox, crosshair, hints, observer, stamina, static_ents, third_person, weapon_select, characters, auto_walk, raise_gun, items, factions, containers, currencies, vendors, doors, door_keys, area_display, map_scenes, ragdoll, visible_legs, shared_flashlight, pickup_objects, display_typing, spawn_points, spawn_saver, stats, damage, prop_protection, map_cleaner, game_time, specter, rp_commands, recognize, voice_lines, player_search, animations, gamemastery, cinematics, d20, levels, limbs, radios, combat, dev_hud, profiler[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/3dtexts[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/chatbox[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/cl_crosshair.lua[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/hints[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/observer[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/stamina[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/static_ents[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/third_person[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/sh_weapon_select.lua[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/characters[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/sh_auto_walk.lua[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/raise_gun[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/items[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/factions[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/containers[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/currencies[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/vendors[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/doors[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/door_keys[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/area_display[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/areas[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/map_scenes[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/ragdoll[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/cl_visible_legs.lua[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/shared_flashlight[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/pickup_objects[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/display_typing[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/spawn_points[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/spawn_saver[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/stats[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/damage[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/prop_protection[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/map_cleaner[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/game_time[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/specter[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/rp_commands[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/recognize[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/voice_lines[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/player_search[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/animations[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/gamemastery[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/cinematics[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/d20[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/levels[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/limbs[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/radios[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/combat[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/cl_dev_hud.lua[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/packages/flux/plugins/sh_profiler.lua[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mItem 'medical_bandage' of hl2rp/project/items/sh_medical_bandage.lua has a model the server does not have: models/pg_props/pg_obj/pg_bandage.mdl[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/plugins/data_file[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/plugins/force_fields[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoading plugin: hl2rp/plugins/scanner[39m[38;2;156;241;255m
+[39m[38;2;255;255;0mHL2 RP[39m[38;2;0;255;100m by TeslaCloud Studios has been loaded!
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mImporting config: gamemodes/hl2rp/hl2rp.yml[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mLoaded 657 voice lines in 5 categories.[39m[38;2;156;241;255m
+[39m[38;2;0;255;100mBoot complete in 1.125 second(s)
+[39mDebug: [38;2;175;175;175m44 items were registered.
+[39mDebug: [38;2;175;175;175m10 tools were registered.
+[39m[38;2;156;241;255mActiveRecord - Connected to the SQLite database of the server (sv.db) through the sqlite adapter, as set in the 'development' section of gamemodes/hl2rp/config/database.local.yml[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Create Table (0s) [39m[38;2;100;220;100mCREATE TABLE IF NOT EXISTS "ar_schema" ( "id" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "table_name" varchar, "column_name" varchar, "abstract_type" varchar, "definition" varchar );[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Create Table (0s) [39m[38;2;100;220;100mCREATE TABLE IF NOT EXISTS "ar_metadata" ( "id" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "key" varchar, "value" text );[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Create Table (0s) [39m[38;2;100;220;100mCREATE TABLE IF NOT EXISTS "ar_schema_migrations" ( "version" varchar NOT NULL PRIMARY KEY );[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Schema Restore (0s) [39m[38;2;100;220;100mSELECT * FROM "ar_schema";[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Metadata Restore (0s) [39m[38;2;100;220;100mSELECT * FROM "ar_metadata";[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mActiveRecord - Ready![39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Meta Get (0s) [39m[38;2;100;220;100mSELECT * FROM "ar_metadata" WHERE "key" = ? LIMIT 1;[39m[38;2;200;200;200m ["adapter"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Meta Update (0s) [39m[38;2;100;220;100mUPDATE "ar_metadata" SET "value" = ? WHERE "key" = ?;[39m[38;2;200;200;200m ["sqlite", "adapter"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Schema Migrations Load (0s) [39m[38;2;100;220;100mSELECT * FROM "ar_schema_migrations" ORDER BY "version" ASC;[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Schema Migrations Load (0s) [39m[38;2;100;220;100mSELECT * FROM "ar_schema_migrations" ORDER BY "version" ASC;[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Schema Migrations Load (0s) [39m[38;2;100;220;100mSELECT * FROM "ar_schema_migrations" ORDER BY "version" ASC;[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Schema Migrations Load (0s) [39m[38;2;100;220;100mSELECT * FROM "ar_schema_migrations" ORDER BY "version" ASC;[39m[38;2;156;241;255m
+[39m[38;2;156;241;255mActiveRecord - The database is up to date (version 20261202130400).[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Schema Migrations Load (0s) [39m[38;2;100;220;100mSELECT * FROM "ar_schema_migrations" ORDER BY "version" ASC;[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  DataEntry Load (0s) [39m[38;2;100;220;100mSELECT * FROM "data_entries" WHERE "map" IN (?, ?);[39m[38;2;200;200;200m ["", "gm_construct"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  ConfigEntry Load (0s) [39m[38;2;100;220;100mSELECT * FROM "config_entries" ORDER BY "id" ASC;[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Ban Load (0s) [39m[38;2;100;220;100mSELECT * FROM "bans" ORDER BY "id" ASC;[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  User Load (0s) [39m[38;2;100;220;100mSELECT * FROM "users" WHERE NOT ("role" = ?) LIMIT 1;[39m[38;2;200;200;200m ["user"][39m[38;2;156;241;255m
+[39m[38;2;255;200;0mNobody can manage this server yet. To become its administrator, join it and run flc role set <your name> admin in this console, with the name in double quotes if it has spaces, or put your SteamID (STEAM_0:X:Y) under bolt_root_steamid in the config/settings.yml file of your project and restart the server.
+[39m[38;2;0;255;255m  Character Load (0s) [39m[38;2;100;220;100mSELECT * FROM "characters" ORDER BY "id" ASC;[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Item ID Block Create (0s) [39m[38;2;100;220;100mINSERT INTO "item_id_blocks" ("created_at", "updated_at") VALUES (?, ?);[39m[38;2;200;200;200m ["2026-12-03T11:40:38Z", "2026-12-03T11:40:38Z"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  User Load (0s) [39m[38;2;100;220;100mSELECT * FROM "users" WHERE "steam_id" = ? LIMIT 1;[39m[38;2;200;200;200m ["GAMEMASTER_POOL"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m    Character Load (0s) [39m[38;2;100;220;100mSELECT * FROM "characters" WHERE "user_id" IN (?) ORDER BY "id" ASC;[39m[38;2;200;200;200m [1][39m[38;2;156;241;255m
+[39mExecuting dedicated server config file server.cfg
+Using map cycle file cfg/mapcycle.txt.
+[38;2;0;255;255m  Item Load (0s) [39m[38;2;100;220;100mSELECT * FROM "items" WHERE map = ? AND character_id IS NULL AND parent_id IS NULL;[39m[38;2;200;200;200m ["gm_construct"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Schema Migrations Load (0s) [39m[38;2;100;220;100mSELECT * FROM "ar_schema_migrations" ORDER BY "version" ASC;[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  WorldText Load (0s) [39m[38;2;100;220;100mSELECT * FROM "world_texts" WHERE "map" = ? ORDER BY "id" ASC;[39m[38;2;200;200;200m ["gm_construct"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  WorldPicture Load (0s) [39m[38;2;100;220;100mSELECT * FROM "world_pictures" WHERE "map" = ? ORDER BY "id" ASC;[39m[38;2;200;200;200m ["gm_construct"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  StaticEntity Load (0s) [39m[38;2;100;220;100mSELECT * FROM "static_entities" WHERE "map" = ?;[39m[38;2;200;200;200m ["gm_construct"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  StaticConstraint Load (0s) [39m[38;2;100;220;100mSELECT * FROM "static_constraints" WHERE "map" = ?;[39m[38;2;200;200;200m ["gm_construct"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Vendor Load (0s) [39m[38;2;100;220;100mSELECT * FROM "vendors" WHERE "map" = ?;[39m[38;2;200;200;200m ["gm_construct"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  Door Load (0s) [39m[38;2;100;220;100mSELECT * FROM "doors" WHERE "map" = ?;[39m[38;2;200;200;200m ["gm_construct"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  MapArea Load (0s) [39m[38;2;100;220;100mSELECT * FROM "map_areas" WHERE "map" = ?;[39m[38;2;200;200;200m ["gm_construct"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  MapScenePoint Load (0s) [39m[38;2;100;220;100mSELECT * FROM "map_scene_points" WHERE "map" = ? ORDER BY "id" ASC;[39m[38;2;200;200;200m ["gm_construct"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  SpawnPoint Load (0s) [39m[38;2;100;220;100mSELECT * FROM "spawn_points" WHERE "map" = ? ORDER BY "id" ASC;[39m[38;2;200;200;200m ["gm_construct"][39m[38;2;156;241;255m
+[39m[38;2;156;241;255mDebug: [39m[38;2;200;200;200mMap Cleaner: removed 0 map entities.[39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  StaticText Load (0s) [39m[38;2;100;220;100mSELECT * FROM "static_texts" WHERE "map" = ?;[39m[38;2;200;200;200m ["gm_construct"][39m[38;2;156;241;255m
+[39m[38;2;156;241;255mFlux - The data of the server has loaded.[39m[38;2;156;241;255m
+[39mInitializing Steam libraries for secure Internet server
+[S_API] SteamAPI_Init(): Loaded local 'steamclient.so' OK.
+SteamInternal_SetMinidumpSteamID:  Caching Steam ID:  76561197960265728 [API loaded no]
+[38;2;255;90;90mNo account token specified; logging into anonymous game server account.  (Use sv_setsteamaccount to login to a persistent account.)
+[39m[38;2;255;90;90mServer ranking in server browser will be negatively impacted due to sv_setsteamaccount not being set.
+[39mConnection to Steam servers successful.
+Assigned anonymous gameserver Steam ID [A-1:2585542665(52813)].
+VAC secure mode is activated.
+[38;2;0;255;255m  DroppedMoney Delete All (0s) [39m[38;2;100;220;100mDELETE FROM "dropped_money" WHERE "map" = ?;[39m[38;2;200;200;200m ["gm_construct"][39m[38;2;156;241;255m
+[39m[38;2;0;255;255m  DataEntry Upsert (0s) [39m[38;2;100;220;100mINSERT INTO "data_entries" ("data_key", "map", "value", "created_at", "updated_at") VALUES (?, ?, ?, ?, ?) ON CONFLICT ("map", "data_key") DO UPDATE SET "updated_at" = (CASE WHEN ("data_entries"."value" IS excluded."value") THEN "data_entries"."updated_at" ELSE ? END), "value" = excluded."value";[39m[38;2;200;200;200m ["game_time", "", "{\"day\":1,\"minute\":6,\"second\":22,\"year\":2020,\"month\":1,\"hour\":8}", "2026-12-03T11:40:49Z", "2026-12-03T11:40:49Z", "2026-12-03T11:40:49Z"][39m[38;2;156;241;255m
+s[39mtatus
+echo fpkg_dev_b2deaa2228414550809b5785a9302d16
+hostname: My Garry's Mod Server
+version : 2026.04.29/24 10215 secure
+steamid : [A-1:2585542665(52813)] (90298825240756233)
+map     : gm_construct at: 0 x, 0 y, 0 z
+uptime  : 12s map, 20s server
+players : 0 humans, 0 bots (128 max)
+# userid name                uniqueid            connected ping loss state  adr
+fpkg_dev_b2deaa2228414550809b5785a9302d16 
+lua_run print(1+1)
+echo fpkg_dev_166ac04fd2c1d19f59f6753d1bc68e6b
+> print(1+1)...
+[38;2;156;241;255m2[39m[38;2;156;241;255m
+[39mfpkg_dev_166ac04fd2c1d19f59f6753d1bc68e6b 
+lua_run print("--quiet")
+echo fpkg_dev_109283f03ee988d2e1026b38e21e93f3
+> print("--quiet")...
+[38;2;156;241;255m--quiet[39m[38;2;156;241;255m
+[39mfpkg_dev_109283f03ee988d2e1026b38e21e93f3 
+lua_run ErrorNoHalt("fpkg red test\n")
+echo fpkg_dev_fc141a368449167a3168b74501d161f3
+> ErrorNoHalt("fpkg red test\n")...
+[38;2;156;241;255m[41;15m[1m[39m[38;2;156;241;255mfpkg red test[39m[38;2;156;241;255m[0m
+[39mfpkg_dev_fc141a368449167a3168b74501d161f3 
+lua_run timer.Simple(0, function() error("in a timer") end)
+echo fpkg_dev_4d223fdeb983e314bab985a968ffd7d6
+> timer.Simple(0, function() error("in a timer") end)...
+fpkg_dev_4d223fdeb983e314bab985a968ffd7d6 
+[38;2;156;241;255m
+[ERROR] lua_run:1: in a timer
+  1. error - [C]:-1
+   2. unknown - lua_run:1
+
+[39m[38;2;156;241;255mTimer Failed! [Simple][@lua_run (line 1)]
+l[39mua_run ErrorNoHalt("fpkg red test\n")
+echo fpkg_dev_516161794f69ac9d0c55d5fa067b9751
+> ErrorNoHalt("fpkg red test\n")...
+[38;2;156;241;255m[41;15m[1m[39m[38;2;156;241;255mfpkg red test[39m[38;2;156;241;255m[0m
+[39mfpkg_dev_516161794f69ac9d0c55d5fa067b9751 
+lua_run local x = nil; x()
+echo fpkg_dev_3d58d9124c37948e2ce8949263a148a9
+> local x = nil...
+Unknown command "x"
+fpkg_dev_3d58d9124c37948e2ce8949263a148a9 

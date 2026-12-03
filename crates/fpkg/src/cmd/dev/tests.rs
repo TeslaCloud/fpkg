@@ -9,11 +9,11 @@ use super::console::{self, Reading};
 use super::docker::{self, ComposeModel, Owner, Published, Resource, Stack};
 use super::report::{self, Boot, Kind, Report};
 use super::*;
-use crate::{Cli, Cmd, Database, ServerCmd};
+use crate::{Cli, Cmd, Database, DevCmd};
 
 fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/server")
+        .join("../../tests/fixtures/dev")
         .join(name);
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     String::from_utf8_lossy(&bytes).into_owned()
@@ -231,7 +231,7 @@ fn the_marker_is_a_line_of_its_own() {
     let a = console::marker();
     let b = console::marker();
     assert_ne!(a, b);
-    assert!(a.starts_with("fpkg_server_") && a.len() == 12 + 32, "{a}");
+    assert!(a.starts_with("fpkg_dev_") && a.len() == 9 + 32, "{a}");
     assert_eq!(console::input("status", &a), format!("status\necho {a}\n"));
 }
 
@@ -335,7 +335,7 @@ fn stack_names() {
         stack_name(None, &config, Some(&project("/src/pkg", false))).is_err(),
         "a project that is not a gamemode names no stack"
     );
-    config.server.stack = Some("flux-agent".into());
+    config.dev.stack = Some("flux-agent".into());
     assert_eq!(
         stack_name(None, &config, Some(&hl2rp)).unwrap(),
         "flux-agent"
@@ -346,7 +346,7 @@ fn stack_names() {
     );
     let e = stack_name(Some("Bad"), &config, None).unwrap_err();
     assert_eq!(crate::cmd::exit_code(&e), crate::EXIT_HUMAN);
-    config.server.stack = None;
+    config.dev.stack = None;
     let e = stack_name(None, &config, None).unwrap_err();
     assert!(e.to_string().contains("--stack"), "{e}");
 }
@@ -364,20 +364,20 @@ fn project(root: &str, gamemode: bool) -> Project {
     }
 }
 
-/// `fpkg server <args>` as clap parses it.
-fn parse(args: &[&str]) -> Result<(Cli, ServerCmd), clap::Error> {
-    let mut all = vec!["fpkg", "server"];
+/// `fpkg dev <args>` as clap parses it.
+fn parse(args: &[&str]) -> Result<(Cli, DevCmd), clap::Error> {
+    let mut all = vec!["fpkg", "dev"];
     all.extend_from_slice(args);
     let mut cli = Cli::try_parse_from(all)?;
     match std::mem::replace(&mut cli.cmd, Cmd::List) {
-        Cmd::Server { action } => Ok((cli, action)),
-        other => panic!("not a server command: {other:?}"),
+        Cmd::Dev { action } => Ok((cli, action)),
+        other => panic!("not a dev command: {other:?}"),
     }
 }
 
-fn start(args: &[&str]) -> ServerStart {
+fn start(args: &[&str]) -> DevStart {
     match parse(args).unwrap().1 {
-        ServerCmd::Up { start } | ServerCmd::Check { start } | ServerCmd::Config { start } => start,
+        DevCmd::Up { start } | DevCmd::Check { start } | DevCmd::Config { start } => start,
         other => panic!("{other:?}"),
     }
 }
@@ -429,7 +429,7 @@ fn arguments() {
     .unwrap();
     assert!(!cli.verbose, "words after the command are the command's");
     match cmd {
-        ServerCmd::Console {
+        DevCmd::Console {
             stack,
             idle,
             command,
@@ -441,7 +441,7 @@ fn arguments() {
     }
     assert!(parse(&["console"]).is_err());
     let (_, cmd) = parse(&["console", "--stack", "x", "status"]).unwrap();
-    assert!(matches!(cmd, ServerCmd::Console { idle, .. } if idle == 1.0));
+    assert!(matches!(cmd, DevCmd::Console { idle, .. } if idle == 1.0));
     let (cli, _) = parse(&["--json", "errors"]).unwrap();
     assert!(cli.json, "global flags go before the action too");
 
@@ -449,7 +449,7 @@ fn arguments() {
         .unwrap()
         .1
     {
-        ServerCmd::Logs { follow, args, .. } => {
+        DevCmd::Logs { follow, args, .. } => {
             assert!(follow);
             assert_eq!(args, ["--tail", "50", "--timestamps"]);
         }
@@ -459,7 +459,7 @@ fn arguments() {
         .unwrap()
         .1
     {
-        ServerCmd::Build { flux, args } => {
+        DevCmd::Build { flux, args } => {
             assert_eq!(flux, None);
             assert_eq!(args, ["--no-cache-filter", "lua_shared"]);
         }
@@ -469,14 +469,14 @@ fn arguments() {
         .unwrap()
         .1
     {
-        ServerCmd::Down { stack, volumes } => {
+        DevCmd::Down { stack, volumes } => {
             assert!(volumes);
             assert_eq!(stack.stack.as_deref(), Some("flux-ar"));
         }
         other => panic!("{other:?}"),
     }
     match parse(&["wait", "--timeout", "60"]).unwrap().1 {
-        ServerCmd::Wait { timeout, .. } => assert_eq!(timeout, 60.0),
+        DevCmd::Wait { timeout, .. } => assert_eq!(timeout, 60.0),
         other => panic!("{other:?}"),
     }
     let (cli, _) = parse(&["up", "--env", "production"]).unwrap();
@@ -499,12 +499,12 @@ fn settings_come_from_flags_then_configuration_then_defaults() {
             env: Env::Development,
         }
     );
-    config.server.stack = Some("mine".into());
-    config.server.port = Some(" 27200".into());
-    config.server.map = Some("rp_city24_v2".into());
-    config.server.workshop_collection = Some(String::new());
-    config.server.db = Some("Postgres".into());
-    config.server.env = Some("test".into());
+    config.dev.stack = Some("mine".into());
+    config.dev.port = Some(" 27200".into());
+    config.dev.map = Some("rp_city24_v2".into());
+    config.dev.workshop_collection = Some(String::new());
+    config.dev.db = Some("Postgres".into());
+    config.dev.env = Some("test".into());
     let configured = Settings::resolve(&start(&["up"]), None, &config, &hl2rp).unwrap();
     assert_eq!(
         configured,
@@ -549,20 +549,20 @@ fn settings_come_from_flags_then_configuration_then_defaults() {
     );
     let resolve =
         |config: &Config, args: &[&str]| Settings::resolve(&start(args), None, config, &hl2rp);
-    config.server.db = Some("pg".into());
+    config.dev.db = Some("pg".into());
     let e = resolve(&config, &["up"]).unwrap_err();
     assert!(e.to_string().contains("sqlite, postgres, mariadb"), "{e}");
     assert!(
         resolve(&config, &["up", "--db", "sqlite"]).is_ok(),
         "a flag passes over a wrong setting"
     );
-    config.server.db = None;
-    config.server.env = Some("staging".into());
+    config.dev.db = None;
+    config.dev.env = Some("staging".into());
     assert!(resolve(&config, &["up"]).is_err());
-    config.server.env = None;
+    config.dev.env = None;
     assert!(resolve(&config, &["up", "--port", "0"]).is_err());
     for bad in ["0", "70000", "x", "27115.5", "true"] {
-        config.server.port = Some(bad.into());
+        config.dev.port = Some(bad.into());
         let e = resolve(&config, &["up"]).unwrap_err();
         assert!(e.to_string().contains("not a port"), "{bad}: {e}");
     }

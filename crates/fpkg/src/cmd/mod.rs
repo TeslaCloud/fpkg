@@ -1,11 +1,11 @@
 //! Command implementations and what they share.
 
 mod deps;
+mod dev;
 mod link;
 mod local;
 mod new;
 mod remote;
-mod server;
 mod tasks;
 
 use std::cell::RefCell;
@@ -425,7 +425,7 @@ pub fn run(cli: Cli, out: Out) -> Result<()> {
             tasks::on_large_stack(ctx, move |ctx| tasks::list(ctx, all, pattern.as_deref()))
         }
         Cmd::Run { words } => tasks::on_large_stack(ctx, move |ctx| tasks::run(ctx, &words)),
-        Cmd::Server { action } => server::run(&ctx, action),
+        Cmd::Dev { action } => dev::run(&ctx, action),
         Cmd::External(words) => {
             tasks::on_large_stack(ctx, move |ctx| tasks::shorthand(ctx, &words))
         }

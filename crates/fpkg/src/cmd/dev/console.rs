@@ -10,10 +10,10 @@ use super::report::{lines_of, plain, trim, trim_end};
 /// How long the console has to print the marker.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(15);
 
-/// A marker that nothing else prints: `fpkg_server_` and 32 hexadecimal digits.
+/// A marker that nothing else prints: `fpkg_dev_` and 32 hexadecimal digits.
 pub fn marker() -> String {
     use std::hash::{BuildHasher, Hasher};
-    let mut digits = String::from("fpkg_server_");
+    let mut digits = String::from("fpkg_dev_");
     for round in 0..2u64 {
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
         h.write_u64(round);

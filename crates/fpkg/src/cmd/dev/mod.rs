@@ -1,4 +1,4 @@
-//! `fpkg server`: the development server of a gamemode project, a Garry's Mod server in
+//! `fpkg dev`: the development server of a gamemode project, a Garry's Mod server in
 //! Docker run by the `docker-compose.yml` of the project's flux checkout, with the
 //! project and its packages mounted from where they resolve on the host.
 //!
@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 
 use super::{Ctx, Exit, exit, exit_silent};
 use crate::output::table;
-use crate::{Database, EXIT_FAILURE, EXIT_HUMAN, ServerCmd, ServerStack, ServerStart};
+use crate::{Database, DevCmd, DevStack, DevStart, EXIT_FAILURE, EXIT_HUMAN};
 
 use docker::{ComposeModel, Kind, METADATA, Owner, Published, REMOVAL, Resource, Stack};
 use report::{Boot, Report};
@@ -55,7 +55,7 @@ const GAMEMODES: &str = "/home/steam/flux_server/garrysmod/gamemodes";
 const SETTLE: Duration = Duration::from_secs(5);
 /// The exit code after Ctrl+C or SIGTERM, as a shell gives it.
 const EXIT_INTERRUPTED: u8 = 130;
-/// The name of the Compose project of `fpkg server build`, which only labels the image.
+/// The name of the Compose project of `fpkg dev build`, which only labels the image.
 const BUILD_STACK: &str = "fpkg-build";
 
 /// The labels fpkg puts on what it creates: the project directory on every container,
@@ -88,14 +88,14 @@ pub const COMPOSE_VARIABLES: [&str; 6] = [
 /// The variables of the `flux-server` script, which fpkg does not read, with what takes
 /// their place. Each that is set is named in a warning.
 pub const IGNORED_VARIABLES: [(&str, &str); 8] = [
-    ("FLUX_SERVER_PROJECT", "--stack <name> or FPKG_SERVER_STACK"),
+    ("FLUX_SERVER_PROJECT", "--stack <name> or FPKG_DEV_STACK"),
     ("FLUX_CE", "--flux <dir>, or fpkg link <dir> in the project"),
-    ("FLUX_PORT", "--port <port> or FPKG_SERVER_PORT"),
-    ("FLUX_MAP", "--map <map> or FPKG_SERVER_MAP"),
-    ("FLUX_ENV", "fpkg --env <env> or FPKG_SERVER_ENV"),
+    ("FLUX_PORT", "--port <port> or FPKG_DEV_PORT"),
+    ("FLUX_MAP", "--map <map> or FPKG_DEV_MAP"),
+    ("FLUX_ENV", "fpkg --env <env> or FPKG_DEV_ENV"),
     (
         "FLUX_WORKSHOP_COLLECTION",
-        "--workshop-collection <id> or FPKG_SERVER_WORKSHOP_COLLECTION",
+        "--workshop-collection <id> or FPKG_DEV_WORKSHOP_COLLECTION",
     ),
     (
         "FLUX_PROJECT",
@@ -104,28 +104,23 @@ pub const IGNORED_VARIABLES: [(&str, &str); 8] = [
     ("FLUX_PROJECT_PATH", "--project <dir>"),
 ];
 
-pub fn run(ctx: &Ctx, action: ServerCmd) -> Result<()> {
-    if ctx.server_flag.is_some() {
-        ctx.out.warn(
-            "--server names the Garry's Mod server folder of install and the tasks, which fpkg server does not use",
-        );
-    }
-    if !matches!(action, ServerCmd::List) {
+pub fn run(ctx: &Ctx, action: DevCmd) -> Result<()> {
+    if !matches!(action, DevCmd::List) {
         warn_ignored(ctx);
     }
     match action {
-        ServerCmd::Up { start } => up(ctx, &start, false),
-        ServerCmd::Check { start } => up(ctx, &start, true),
-        ServerCmd::Config { start } => config(ctx, &start),
-        ServerCmd::Wait { stack, timeout } => {
+        DevCmd::Up { start } => up(ctx, &start, false),
+        DevCmd::Check { start } => up(ctx, &start, true),
+        DevCmd::Config { start } => config(ctx, &start),
+        DevCmd::Wait { stack, timeout } => {
             let (t, s) = read_target(ctx, &stack)?;
             status(wait(ctx, &t.name, &s, timeout, None)?)
         }
-        ServerCmd::Errors { stack } => {
+        DevCmd::Errors { stack } => {
             let (t, s) = read_target(ctx, &stack)?;
             errors(ctx, &t.name, &s)
         }
-        ServerCmd::Logs {
+        DevCmd::Logs {
             stack,
             follow,
             args,
@@ -133,14 +128,14 @@ pub fn run(ctx: &Ctx, action: ServerCmd) -> Result<()> {
             let (t, s) = read_target(ctx, &stack)?;
             logs(ctx, &t.name, &s, follow, &args)
         }
-        ServerCmd::Console {
+        DevCmd::Console {
             stack,
             idle,
             command,
         } => console(ctx, &target(ctx, &stack)?, idle, &command),
-        ServerCmd::Down { stack, volumes } => down(ctx, &target(ctx, &stack)?, volumes),
-        ServerCmd::Build { flux, args } => build(ctx, flux.as_deref(), &args),
-        ServerCmd::List => list(ctx),
+        DevCmd::Down { stack, volumes } => down(ctx, &target(ctx, &stack)?, volumes),
+        DevCmd::Build { flux, args } => build(ctx, flux.as_deref(), &args),
+        DevCmd::List => list(ctx),
     }
 }
 
@@ -149,7 +144,7 @@ fn warn_ignored(ctx: &Ctx) {
     for (name, instead) in IGNORED_VARIABLES {
         if std::env::var_os(name).is_some() {
             ctx.out.warn(&format!(
-                "{name} is set, and fpkg server does not read it: {instead}"
+                "{name} is set, and fpkg dev does not read it: {instead}"
             ));
         }
     }
@@ -179,12 +174,12 @@ pub struct Settings {
 impl Settings {
     /// The settings from the flags, else the configuration, else the defaults.
     pub fn resolve(
-        start: &ServerStart,
+        start: &DevStart,
         env_flag: Option<Env>,
         config: &Config,
         project: &Project,
     ) -> Result<Settings> {
-        let server = &config.server;
+        let server = &config.dev;
         let stack = stack_name(start.stack.stack.as_deref(), config, Some(project))?;
         let port = match start.port {
             Some(0) => return Err(exit(EXIT_HUMAN, "the port of the server cannot be 0")),
@@ -201,7 +196,7 @@ impl Settings {
                 exit(
                     EXIT_HUMAN,
                     format!(
-                        "[server] db is '{name}'; the database is one of {}",
+                        "[dev] db is '{name}'; the database is one of {}",
                         names.join(", ")
                     ),
                 )
@@ -212,7 +207,7 @@ impl Settings {
             (Some(env), _) => env,
             (None, Some(name)) => name
                 .parse()
-                .map_err(|e: String| exit(EXIT_HUMAN, format!("[server] env: {e}")))?,
+                .map_err(|e: String| exit(EXIT_HUMAN, format!("[dev] env: {e}")))?,
             (None, None) => Env::Development,
         };
         Ok(Settings {
@@ -229,7 +224,7 @@ impl Settings {
     }
 }
 
-/// The port of `[server] port` or `FPKG_SERVER_PORT`.
+/// The port of `[dev] port` or `FPKG_DEV_PORT`.
 fn configured_port(text: &str) -> Result<u16> {
     text.trim()
         .parse::<u16>()
@@ -238,18 +233,20 @@ fn configured_port(text: &str) -> Result<u16> {
         .ok_or_else(|| {
             exit(
                 EXIT_HUMAN,
-                format!("[server] port (or FPKG_SERVER_PORT) is '{text}', which is not a port from 1 to 65535"),
+                format!(
+                    "[dev] port (or FPKG_DEV_PORT) is '{text}', which is not a port from 1 to 65535"
+                ),
             )
         })
 }
 
-/// The stack: `--stack`, else `[server] stack`, else the default of a gamemode project.
+/// The stack: `--stack`, else `[dev] stack`, else the default of a gamemode project.
 pub fn stack_name(
     flag: Option<&str>,
     config: &Config,
     project: Option<&Project>,
 ) -> Result<String> {
-    let name = match (flag, &config.server.stack, project.filter(|p| p.gamemode)) {
+    let name = match (flag, &config.dev.stack, project.filter(|p| p.gamemode)) {
         (Some(name), _, _) => name.to_string(),
         (None, Some(name), _) => name.clone(),
         (None, None, Some(p)) => default_stack(&p.id, &p.root),
@@ -329,7 +326,7 @@ fn no_project(e: &anyhow::Error) -> bool {
 
 /// The stack a command that reads, stops or types into it works on. A stack that is named
 /// needs no project.
-fn target(ctx: &Ctx, flag: &ServerStack) -> Result<Target> {
+fn target(ctx: &Ctx, flag: &DevStack) -> Result<Target> {
     let project = match ctx.project() {
         Ok(p) => Some(p),
         Err(e) if ctx.project_flag.is_none() && no_project(&e) => None,
@@ -345,7 +342,7 @@ fn target(ctx: &Ctx, flag: &ServerStack) -> Result<Target> {
 }
 
 /// The stack of a reading command, after a line that names the project it runs.
-fn read_target(ctx: &Ctx, flag: &ServerStack) -> Result<(Target, Stack)> {
+fn read_target(ctx: &Ctx, flag: &DevStack) -> Result<(Target, Stack)> {
     let t = target(ctx, flag)?;
     let stack = Stack::of(ctx, &t.name)?;
     match stack.owner() {
@@ -363,10 +360,9 @@ fn read_target(ctx: &Ctx, flag: &ServerStack) -> Result<(Target, Stack)> {
                     .note(&format!("the stack {} runs {}", t.name, root.display()));
             }
         }
-        Owner::Other => ctx.out.note(&format!(
-            "the stack {} was not started by fpkg server",
-            t.name
-        )),
+        Owner::Other => ctx
+            .out
+            .note(&format!("the stack {} was not started by fpkg dev", t.name)),
         Owner::Nobody => {}
     }
     Ok((t, stack))
@@ -382,7 +378,7 @@ fn guard_checkout(t: &Target, root: &Path, command: &str, what: &str) -> Result<
     Err(exit(
         EXIT_HUMAN,
         format!(
-            "the stack {} runs {}, {}: run fpkg server {command} in {}, or pass --stack {} to {what} anyway",
+            "the stack {} runs {}, {}: run fpkg dev {command} in {}, or pass --stack {} to {what} anyway",
             t.name,
             root.display(),
             place(here),
@@ -407,7 +403,7 @@ fn gamemode_project(ctx: &Ctx) -> Result<Project> {
         return Err(exit(
             EXIT_HUMAN,
             format!(
-                "{} is not a gamemode project (it has no gamemode <name>.txt), and the server runs one: run fpkg server in the gamemode project, or pass --project <dir>",
+                "{} is not a gamemode project (it has no gamemode <name>.txt), and the server runs one: run fpkg dev in the gamemode project, or pass --project <dir>",
                 project.root.display()
             ),
         ));
@@ -602,7 +598,7 @@ pub fn override_file(o: &Overlay) -> String {
     s
 }
 
-/// The override of `fpkg server build`: the image of the checkout, with its labels.
+/// The override of `fpkg dev build`: the image of the checkout, with its labels.
 pub fn build_override(image: &Image, flux: &Path) -> String {
     format!("services:\n  flux:\n{}", image.section(flux))
 }
@@ -821,7 +817,7 @@ struct Plan {
 impl Plan {
     /// The plan of `up` and `check`, or with `show` of `config`, which starts nothing and
     /// so only warns of a port it could not start the stack on.
-    fn new(ctx: &Ctx, start: &ServerStart, show: bool) -> Result<Plan> {
+    fn new(ctx: &Ctx, start: &DevStart, show: bool) -> Result<Plan> {
         let project = gamemode_project(ctx)?;
         let config = ctx.config(Some(&project))?;
         let settings = Settings::resolve(start, ctx.env_flag, &config, &project)?;
@@ -972,7 +968,7 @@ fn claim(name: &str, root: &Path, stack: &Stack) -> Result<()> {
         return Err(exit(
             EXIT_HUMAN,
             format!(
-                "the stack {name} has volumes that fpkg server did not create (flux-server or docker compose did): {foreign}. fpkg server does not take them over: to start {name} afresh, remove them with docker volume rm {foreign}, and what they hold is lost; to keep them, choose another --stack"
+                "the stack {name} has volumes that fpkg dev did not create (flux-server or docker compose did): {foreign}. fpkg dev does not take them over: to start {name} afresh, remove them with docker volume rm {foreign}, and what they hold is lost; to keep them, choose another --stack"
             ),
         ));
     }
@@ -1015,14 +1011,14 @@ fn not_ours(name: &str, stack: &Stack) -> anyhow::Error {
         return exit(
             EXIT_HUMAN,
             format!(
-                "the stack {name} has containers that docker compose run made without fpkg server ({ids}), which leaves them as they are: once they are done, docker rm -f {ids} removes them; or choose another --stack"
+                "the stack {name} has containers that docker compose run made without fpkg dev ({ids}), which leaves them as they are: once they are done, docker rm -f {ids} removes them; or choose another --stack"
             ),
         );
     }
     exit(
         EXIT_HUMAN,
         format!(
-            "the stack {name} was not started by fpkg server, which leaves it as it is: choose another --stack. Only if the stack is yours and you no longer need it, docker compose -p {name} down removes it"
+            "the stack {name} was not started by fpkg dev, which leaves it as it is: choose another --stack. Only if the stack is yours and you no longer need it, docker compose -p {name} down removes it"
         ),
     )
 }
@@ -1032,7 +1028,7 @@ fn server_of<'a>(name: &str, stack: &'a Stack) -> Result<&'a Resource> {
     stack.server().ok_or_else(|| {
         exit(
             EXIT_FAILURE,
-            format!("the stack {name} is not up (fpkg server up starts it)"),
+            format!("the stack {name} is not up (fpkg dev up starts it)"),
         )
     })
 }
@@ -1088,7 +1084,7 @@ fn prepare_images(ctx: &Ctx, plan: &Plan) -> Result<()> {
             }
             Some(built) if built != image.inputs => {
                 ctx.out.warn(&format!(
-                    "the image {} was built from other versions of the Dockerfile or the files in docker/ of {}: fpkg server build rebuilds it",
+                    "the image {} was built from other versions of the Dockerfile or the files in docker/ of {}: fpkg dev build rebuilds it",
                     image.tag,
                     plan.flux.display()
                 ));
@@ -1148,12 +1144,12 @@ pub fn inputs_hash(build: &docker::BuildModel) -> String {
     fpkg_core::sha256_hex(&bytes)
 }
 
-/// `fpkg server up` and `fpkg server check` (which removes what it started afterwards).
+/// `fpkg dev up` and `fpkg dev check` (which removes what it started afterwards).
 /// Ctrl+C or SIGTERM ends the step under way, and the exit code is 130: before the
 /// removal of what is left of the stack, the stack stays as it was; once that removal has
 /// begun, it is finished and nothing is started; during the start or the wait, `up` leaves
 /// the stack as it is and `check` removes it.
-fn up(ctx: &Ctx, start: &ServerStart, check: bool) -> Result<()> {
+fn up(ctx: &Ctx, start: &DevStart, check: bool) -> Result<()> {
     let plan = Plan::new(ctx, start, false)?;
     let name = &plan.settings.stack;
     let root = &plan.project.root;
@@ -1252,10 +1248,10 @@ fn untouched(ctx: &Ctx, name: &str) -> anyhow::Error {
     exit_silent(EXIT_INTERRUPTED)
 }
 
-/// `fpkg server down` for the stack `name`, with `--stack` when the user named it so, and
+/// `fpkg dev down` for the stack `name`, with `--stack` when the user named it so, and
 /// with `--volumes`.
 fn down_command(name: &str, explicit: bool, volumes: bool) -> String {
-    let mut c = "fpkg server down".to_string();
+    let mut c = "fpkg dev down".to_string();
     if explicit {
         c.push_str(" --stack ");
         c.push_str(name);
@@ -1438,9 +1434,9 @@ fn run_quietly(ctx: &Ctx, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `fpkg server config`: the configuration Compose resolves for the stack, on standard
+/// `fpkg dev config`: the configuration Compose resolves for the stack, on standard
 /// output.
-fn config(ctx: &Ctx, start: &ServerStart) -> Result<()> {
+fn config(ctx: &Ctx, start: &DevStart) -> Result<()> {
     let plan = Plan::new(ctx, start, true)?;
     let mut args = Vec::new();
     if plan.settings.db != Database::Sqlite {
@@ -1571,7 +1567,7 @@ fn read_log(ctx: &Ctx, server: &Resource) -> Result<String> {
     Ok(String::from_utf8_lossy(&data).into_owned())
 }
 
-/// `fpkg server errors`.
+/// `fpkg dev errors`.
 fn errors(ctx: &Ctx, name: &str, stack: &Stack) -> Result<()> {
     let server = server_of(name, stack)?;
     let report = Report::of(&read_log(ctx, server)?);
@@ -1583,13 +1579,13 @@ fn errors(ctx: &Ctx, name: &str, stack: &Stack) -> Result<()> {
     status(u8::from(!report.is_clean()))
 }
 
-/// A line of the log as `fpkg server logs` prints it: without escape sequences and
+/// A line of the log as `fpkg dev logs` prints it: without escape sequences and
 /// carriage returns.
 pub fn log_line(line: &[u8]) -> String {
     report::plain(&String::from_utf8_lossy(line)).replace('\r', "")
 }
 
-/// `fpkg server logs`: the log since the server started, line by line, as `log_line`
+/// `fpkg dev logs`: the log since the server started, line by line, as `log_line`
 /// prints each.
 fn logs(ctx: &Ctx, name: &str, stack: &Stack, follow: bool, extra: &[String]) -> Result<()> {
     let server = server_of(name, stack)?;
@@ -1652,7 +1648,7 @@ fn docker_socket(ctx: &Ctx) -> Result<String> {
         None => Err(exit(
             EXIT_HUMAN,
             format!(
-                "fpkg server console needs a Docker daemon on a Unix socket, and the endpoint is \"{host}\""
+                "fpkg dev console needs a Docker daemon on a Unix socket, and the endpoint is \"{host}\""
             ),
         )),
     }
@@ -1665,10 +1661,7 @@ pub fn console_command(words: &[String]) -> Result<String> {
     let command = words.join(" ");
     let command = command.trim();
     if command.is_empty() {
-        return Err(exit(
-            EXIT_HUMAN,
-            "fpkg server console takes a console command",
-        ));
+        return Err(exit(EXIT_HUMAN, "fpkg dev console takes a console command"));
     }
     if command.chars().any(char::is_control) {
         return Err(exit(
@@ -1679,7 +1672,7 @@ pub fn console_command(words: &[String]) -> Result<String> {
     Ok(command.to_string())
 }
 
-/// `fpkg server console`.
+/// `fpkg dev console`.
 fn console(ctx: &Ctx, t: &Target, idle: f64, words: &[String]) -> Result<()> {
     let command = console_command(words)?;
     let stack = Stack::of(ctx, &t.name)?;
@@ -1713,7 +1706,7 @@ fn console(ctx: &Ctx, t: &Target, idle: f64, words: &[String]) -> Result<()> {
         console::Outcome::Closed => Err(exit(
             EXIT_FAILURE,
             format!(
-                "the console of the stack {} closed before it answered: has the server stopped? (fpkg server logs shows its last lines)",
+                "the console of the stack {} closed before it answered: has the server stopped? (fpkg dev logs shows its last lines)",
                 t.name
             ),
         )),
@@ -1766,18 +1759,18 @@ fn type_into(
 ) -> Result<(String, console::Outcome, bool)> {
     Err(exit(
         EXIT_HUMAN,
-        "fpkg server console needs a Docker daemon on a Unix socket, which this system does not have",
+        "fpkg dev console needs a Docker daemon on a Unix socket, which this system does not have",
     ))
 }
 
-/// `fpkg server down [--volumes]`.
+/// `fpkg dev down [--volumes]`.
 fn down(ctx: &Ctx, t: &Target, volumes: bool) -> Result<()> {
     let name = &t.name;
     if !t.explicit && std::env::var_os("FLUX_SERVER_PROJECT").is_some() {
         return Err(exit(
             EXIT_HUMAN,
             format!(
-                "FLUX_SERVER_PROJECT is set, which fpkg server does not read, so down would remove {name} instead of the stack it names: name the stack with --stack"
+                "FLUX_SERVER_PROJECT is set, which fpkg dev does not read, so down would remove {name} instead of the stack it names: name the stack with --stack"
             ),
         ));
     }
@@ -1805,7 +1798,7 @@ fn down(ctx: &Ctx, t: &Target, volumes: bool) -> Result<()> {
             return Err(exit(
                 EXIT_HUMAN,
                 format!(
-                    "the volumes of the stack {name} ({listed}) were created for {r}, {}, and fpkg server removes volumes only in the checkout they were created for: run fpkg server down --volumes --stack {name} in {r}; if that checkout is gone, docker volume rm {listed} removes them, and what they hold is lost",
+                    "the volumes of the stack {name} ({listed}) were created for {r}, {}, and fpkg dev removes volumes only in the checkout they were created for: run fpkg dev down --volumes --stack {name} in {r}; if that checkout is gone, docker volume rm {listed} removes them, and what they hold is lost",
                     place(here),
                     r = root.display(),
                 ),
@@ -1816,7 +1809,7 @@ fn down(ctx: &Ctx, t: &Target, volumes: bool) -> Result<()> {
             return Err(exit(
                 EXIT_HUMAN,
                 format!(
-                    "fpkg server did not create the volumes of the stack {name} ({foreign}), so it leaves them: docker volume rm {foreign} removes them, and what they hold is lost"
+                    "fpkg dev did not create the volumes of the stack {name} ({foreign}), so it leaves them: docker volume rm {foreign} removes them, and what they hold is lost"
                 ),
             ));
         }
@@ -1855,7 +1848,7 @@ fn down(ctx: &Ctx, t: &Target, volumes: bool) -> Result<()> {
     if volumes && !foreign.is_empty() {
         let foreign = names(&foreign);
         ctx.out.warn(&format!(
-            "left the volumes fpkg server did not create: {foreign} (docker volume rm {foreign} removes them, and what they hold is lost)"
+            "left the volumes fpkg dev did not create: {foreign} (docker volume rm {foreign} removes them, and what they hold is lost)"
         ));
     }
     signals::closing(AFTER_THE_LAST_STEP);
@@ -1874,7 +1867,7 @@ fn count(n: usize, thing: &str) -> String {
     }
 }
 
-/// `fpkg server build [--flux <dir>] [args...]`: `docker compose build` of the image of the
+/// `fpkg dev build [--flux <dir>] [args...]`: `docker compose build` of the image of the
 /// checkout, under the tag of the checkout.
 fn build(ctx: &Ctx, flag: Option<&Path>, extra: &[String]) -> Result<()> {
     let project = match ctx.project() {
@@ -1924,7 +1917,7 @@ fn build(ctx: &Ctx, flag: Option<&Path>, extra: &[String]) -> Result<()> {
     compose.run(ctx, &build_override(&image, &flux), &args, "auto", false)
 }
 
-/// `fpkg server list`: the stacks whose server container has fpkg's label.
+/// `fpkg dev list`: the stacks whose server container has fpkg's label.
 fn list(ctx: &Ctx) -> Result<()> {
     let ids = docker::output(
         ctx,
@@ -1967,7 +1960,7 @@ fn list(ctx: &Ctx) -> Result<()> {
     }
     if servers.is_empty() {
         ctx.out
-            .note("no stacks started by fpkg server (fpkg server up starts one)");
+            .note("no stacks started by fpkg dev (fpkg dev up starts one)");
         return Ok(());
     }
     let mut rows = vec![vec![

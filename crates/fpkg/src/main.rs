@@ -40,8 +40,8 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "URL", help_heading = GLOBAL)]
     pub registry: Option<String>,
     /// What IS_DEVELOPMENT, IS_TEST and IS_PRODUCTION say in the spec sandbox
-    /// (default: production); tasks see it as fpkg.env. For fpkg server, the
-    /// environment of Flux on the server (default: [server] env, else
+    /// (default: production); tasks see it as fpkg.env. For fpkg dev, the
+    /// environment of Flux on the server (default: [dev] env, else
     /// development)
     #[arg(
         long,
@@ -305,31 +305,31 @@ pub enum Cmd {
     /// on the host, through the docker-compose.yml of the project's flux
     /// checkout. Each stack is a Compose project of its own (--stack), so that
     /// several run side by side
-    Server {
+    Dev {
         #[command(subcommand)]
-        action: ServerCmd,
+        action: DevCmd,
     },
     /// A task name used as a command: `fpkg db:migrate STEP=2`
     #[command(external_subcommand)]
     External(Vec<String>),
 }
 
-/// What `fpkg server` does.
+/// What `fpkg dev` does.
 #[derive(Subcommand, Debug)]
-pub enum ServerCmd {
+pub enum DevCmd {
     /// Start the stack afresh, wait until Flux has booted and report the Lua
     /// errors and lua_shared warnings of the boot (exit 1 when there are any, or
     /// when the server did not boot)
     Up {
         #[command(flatten)]
-        start: ServerStart,
+        start: DevStart,
     },
     /// Follow the log until Flux has booted, then report its Lua errors and
     /// lua_shared warnings (exit 1 when there are any, or when the server did
     /// not boot)
     Wait {
         #[command(flatten)]
-        stack: ServerStack,
+        stack: DevStack,
         /// How long to wait for the boot, in seconds
         #[arg(long, value_name = "SECONDS", default_value_t = 300.0, value_parser = seconds)]
         timeout: f64,
@@ -338,13 +338,13 @@ pub enum ServerCmd {
     /// server started, without waiting (exit 1 when there are any)
     Errors {
         #[command(flatten)]
-        stack: ServerStack,
+        stack: DevStack,
     },
     /// The log of the server since it started, without colors. The words after
     /// the options are passed to docker logs (--tail 50, --timestamps)
     Logs {
         #[command(flatten)]
-        stack: ServerStack,
+        stack: DevStack,
         /// Keep printing what the server prints, until Ctrl+C
         #[arg(short, long)]
         follow: bool,
@@ -361,7 +361,7 @@ pub enum ServerCmd {
     /// command's
     Console {
         #[command(flatten)]
-        stack: ServerStack,
+        stack: DevStack,
         /// After the answer, also take what the console prints until it has
         /// been quiet this long, which catches answers that come from database
         /// callbacks
@@ -382,19 +382,19 @@ pub enum ServerCmd {
     /// exits 130
     Check {
         #[command(flatten)]
-        start: ServerStart,
+        start: DevStart,
     },
     /// Print the Compose configuration that up would start the stack with
     /// (docker compose config), without starting it; a port up would refuse
     /// is a warning
     Config {
         #[command(flatten)]
-        start: ServerStart,
+        start: DevStart,
     },
     /// Stop and remove the stack: its containers and its network
     Down {
         #[command(flatten)]
-        stack: ServerStack,
+        stack: DevStack,
         /// Also delete the volumes fpkg created for it from this checkout: the
         /// databases and everything else the server keeps, and what they hold
         /// is lost
@@ -417,15 +417,15 @@ pub enum ServerCmd {
         )]
         args: Vec<String>,
     },
-    /// The stacks that fpkg server started, running or not: stack, state,
+    /// The stacks that fpkg dev started, running or not: stack, state,
     /// port, database and project
     List,
 }
 
-/// The stack a `fpkg server` command works on.
+/// The stack a `fpkg dev` command works on.
 #[derive(clap::Args, Debug)]
-pub struct ServerStack {
-    /// The Docker Compose project of the stack (default: [server] stack, else
+pub struct DevStack {
+    /// The Docker Compose project of the stack (default: [dev] stack, else
     /// fpkg-<project id>-<hash of the project directory>)
     #[arg(long, value_name = "NAME")]
     pub stack: Option<String>,
@@ -450,25 +450,25 @@ impl Database {
     }
 }
 
-/// How `fpkg server up` and `check` start the stack.
+/// How `fpkg dev up` and `check` start the stack.
 #[derive(clap::Args, Debug)]
-pub struct ServerStart {
+pub struct DevStart {
     #[command(flatten)]
-    pub stack: ServerStack,
-    /// The database (default: [server] db, else sqlite)
+    pub stack: DevStack,
+    /// The database (default: [dev] db, else sqlite)
     #[arg(long, value_enum)]
     pub db: Option<Database>,
-    /// The port of the server on the host (default: [server] port, else the
+    /// The port of the server on the host (default: [dev] port, else the
     /// port the stack had, else the first from 27115 that no container
     /// publishes)
     #[arg(long)]
     pub port: Option<u16>,
-    /// The map to start on (default: [server] map, else the compose file's,
+    /// The map to start on (default: [dev] map, else the compose file's,
     /// gm_construct)
     #[arg(long)]
     pub map: Option<String>,
     /// The Workshop collection the server downloads and mounts, empty for none
-    /// (default: [server] workshop_collection, else the compose file's)
+    /// (default: [dev] workshop_collection, else the compose file's)
     #[arg(long, value_name = "ID")]
     pub workshop_collection: Option<String>,
     /// The flux checkout to run as packages/flux (default: where packages/flux

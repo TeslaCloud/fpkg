@@ -1,4 +1,4 @@
-//! The Docker CLI as `fpkg server` uses it: calls that end within a limit, what `docker
+//! The Docker CLI as `fpkg dev` uses it: calls that end within a limit, what `docker
 //! inspect` says about the containers, networks and volumes of a stack and who started
 //! it, the ports that running containers publish, and the configuration Compose resolves
 //! from the compose files of a flux checkout.

@@ -1,9 +1,9 @@
 //! End to end: the flux-ce fixtures checked, locked, packed and published to a
 //! registry, then installed and verified from it by a second project.
 
+mod dev;
 #[path = "../support/mock_registry.rs"]
 mod mock_registry;
-mod server;
 mod tasks;
 
 use std::io::Write;

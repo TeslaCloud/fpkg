@@ -36,16 +36,16 @@ pub struct Config {
     /// default, `FPKG_REGISTRY` and `--registry`, so a project config cannot
     /// collect CI tokens.
     pub env_token_registries: Vec<String>,
-    /// `[server]`: the settings of the development server.
-    pub server: ServerConfig,
+    /// `[dev]`: the settings of the development server.
+    pub dev: DevConfig,
 }
 
-/// `[server]`, the settings of `fpkg server`, each `None` when no layer sets it. Each is
+/// `[dev]`, the settings of `fpkg dev`, each `None` when no layer sets it. Each is
 /// kept as the text it was given (a number or a boolean as its decimal or `true`/`false`)
-/// and checked by `fpkg server`, so that a wrong value stops only that command; a key
-/// that `[server]` does not have is an error, as in every section.
+/// and checked by `fpkg dev`, so that a wrong value stops only that command; a key
+/// that `[dev]` does not have is an error, as in every section.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ServerConfig {
+pub struct DevConfig {
     /// `stack`: the Docker Compose project the stack runs as.
     pub stack: Option<String>,
     /// `port`: the port on the host.
@@ -71,7 +71,7 @@ impl Default for Config {
             cache_dir: cache_dir(),
             config_dir: config_dir(),
             env_token_registries: Vec::new(),
-            server: ServerConfig::default(),
+            dev: DevConfig::default(),
         }
     }
 }
@@ -82,7 +82,7 @@ struct FileConfig {
     registry: Option<RegistrySection>,
     net: Option<NetSection>,
     pack: Option<PackSection>,
-    server: Option<ServerSection>,
+    dev: Option<DevSection>,
 }
 
 #[derive(Deserialize, Default)]
@@ -107,7 +107,7 @@ struct PackSection {
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct ServerSection {
+struct DevSection {
     stack: Option<Text>,
     port: Option<Text>,
     map: Option<Text>,
@@ -116,7 +116,7 @@ struct ServerSection {
     env: Option<Text>,
 }
 
-/// A value of `[server]`: any TOML scalar, kept as text for `fpkg server` to check.
+/// A value of `[dev]`: any TOML scalar, kept as text for `fpkg dev` to check.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Text {
@@ -251,15 +251,15 @@ impl Config {
         if let Some(v) = f.pack.and_then(|p| p.compression) {
             self.compression = v;
         }
-        if let Some(s) = f.server {
-            let server = &mut self.server;
+        if let Some(s) = f.dev {
+            let dev = &mut self.dev;
             for (field, value) in [
-                (&mut server.stack, s.stack),
-                (&mut server.port, s.port),
-                (&mut server.map, s.map),
-                (&mut server.workshop_collection, s.workshop_collection),
-                (&mut server.db, s.db),
-                (&mut server.env, s.env),
+                (&mut dev.stack, s.stack),
+                (&mut dev.port, s.port),
+                (&mut dev.map, s.map),
+                (&mut dev.workshop_collection, s.workshop_collection),
+                (&mut dev.db, s.db),
+                (&mut dev.env, s.env),
             ] {
                 replace(field, value.map(Text::into_string));
             }
@@ -298,17 +298,14 @@ impl Config {
         if let Some(v) = num(&["FPKG_PACK_COMPRESSION"])? {
             self.compression = v;
         }
-        let server = &mut self.server;
+        let dev = &mut self.dev;
         for (name, field) in [
-            ("FPKG_SERVER_STACK", &mut server.stack),
-            ("FPKG_SERVER_PORT", &mut server.port),
-            ("FPKG_SERVER_MAP", &mut server.map),
-            (
-                "FPKG_SERVER_WORKSHOP_COLLECTION",
-                &mut server.workshop_collection,
-            ),
-            ("FPKG_SERVER_DB", &mut server.db),
-            ("FPKG_SERVER_ENV", &mut server.env),
+            ("FPKG_DEV_STACK", &mut dev.stack),
+            ("FPKG_DEV_PORT", &mut dev.port),
+            ("FPKG_DEV_MAP", &mut dev.map),
+            ("FPKG_DEV_WORKSHOP_COLLECTION", &mut dev.workshop_collection),
+            ("FPKG_DEV_DB", &mut dev.db),
+            ("FPKG_DEV_ENV", &mut dev.env),
         ] {
             replace(field, std::env::var(name).ok());
         }
@@ -424,27 +421,27 @@ mod tests {
     }
 
     #[test]
-    fn server_section_layers() {
+    fn dev_section_layers() {
         let t = tempfile::tempdir().unwrap();
         let user = t.path().join("user.toml");
         std::fs::write(
             &user,
-            "[server]\nstack = \"mine\"\nport = 27200\nworkshop_collection = 1683881254\n",
+            "[dev]\nstack = \"mine\"\nport = 27200\nworkshop_collection = 1683881254\n",
         )
         .unwrap();
         let project = t.path().join("project.toml");
         std::fs::write(
             &project,
-            "[server]\nmap = \"rp_city24_v2\"\nworkshop_collection = \"\"\ndb = \"postgres\"\n",
+            "[dev]\nmap = \"rp_city24_v2\"\nworkshop_collection = \"\"\ndb = \"postgres\"\n",
         )
         .unwrap();
         let mut c = Config::default();
         c.apply_file(&user).unwrap();
-        assert_eq!(c.server.workshop_collection.as_deref(), Some("1683881254"));
+        assert_eq!(c.dev.workshop_collection.as_deref(), Some("1683881254"));
         c.apply_file(&project).unwrap();
         assert_eq!(
-            c.server,
-            ServerConfig {
+            c.dev,
+            DevConfig {
                 stack: Some("mine".into()),
                 port: Some("27200".into()),
                 map: Some("rp_city24_v2".into()),
@@ -453,15 +450,11 @@ mod tests {
                 env: None,
             }
         );
-        std::fs::write(&project, "[server]\nport = 70000\ndb = true\n").unwrap();
+        std::fs::write(&project, "[dev]\nport = 70000\ndb = true\n").unwrap();
         c.apply_file(&project).unwrap();
-        assert_eq!(
-            c.server.port.as_deref(),
-            Some("70000"),
-            "checked by fpkg server"
-        );
-        assert_eq!(c.server.db.as_deref(), Some("true"));
-        std::fs::write(&project, "[server]\nname = \"x\"\n").unwrap();
+        assert_eq!(c.dev.port.as_deref(), Some("70000"), "checked by fpkg dev");
+        assert_eq!(c.dev.db.as_deref(), Some("true"));
+        std::fs::write(&project, "[dev]\nname = \"x\"\n").unwrap();
         assert!(c.apply_file(&project).is_err(), "an unknown key");
     }
 }

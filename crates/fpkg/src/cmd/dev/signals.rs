@@ -1,4 +1,4 @@
-//! Ctrl+C and SIGTERM while `fpkg server up`, `check` or `down` changes a stack. The first
+//! Ctrl+C and SIGTERM while `fpkg dev up`, `check` or `down` changes a stack. The first
 //! signal is noted, and the command winds down at its next step: `check` and `down` remove
 //! what they were removing, `up` starts nothing more. A line on standard error says what
 //! fpkg finishes, once it notices the signal. Another signal at least a second later ends
@@ -27,7 +27,7 @@ const AGAIN_AFTER_MS: u64 = 1000;
 
 /// What the handler writes when another signal ends the process.
 #[cfg(unix)]
-const QUIT: &[u8] = b"\nfpkg: quit at once; a docker step of a removal that was under way runs on, nothing more is done, and fpkg server down, with the --stack you gave if you gave one, removes what is left of the stack\n";
+const QUIT: &[u8] = b"\nfpkg: quit at once; a docker step of a removal that was under way runs on, nothing more is done, and fpkg dev down, with the --stack you gave if you gave one, removes what is left of the stack\n";
 
 /// Whether a signal has come since `catch`.
 pub fn interrupted() -> bool {
