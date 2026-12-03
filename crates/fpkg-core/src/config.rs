@@ -36,6 +36,26 @@ pub struct Config {
     /// default, `FPKG_REGISTRY` and `--registry`, so a project config cannot
     /// collect CI tokens.
     pub env_token_registries: Vec<String>,
+    /// `[server]`: the settings of the development server.
+    pub server: ServerConfig,
+}
+
+/// `[server]`, the settings of `fpkg server`, each `None` when no layer sets it. They are
+/// checked by the command that uses them, so that a mistake here does not stop the others.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerConfig {
+    /// `stack`: the Docker Compose project the stack runs as.
+    pub stack: Option<String>,
+    /// `port`: the port on the host.
+    pub port: Option<u16>,
+    /// `map`: the map the server starts on.
+    pub map: Option<String>,
+    /// `workshop_collection`: the Workshop collection the server mounts, empty for none.
+    pub workshop_collection: Option<String>,
+    /// `db`: the database, `sqlite`, `postgres` or `mariadb`.
+    pub db: Option<String>,
+    /// `env`: the environment of Flux on the server.
+    pub env: Option<String>,
 }
 
 impl Default for Config {
@@ -49,6 +69,7 @@ impl Default for Config {
             cache_dir: cache_dir(),
             config_dir: config_dir(),
             env_token_registries: Vec::new(),
+            server: ServerConfig::default(),
         }
     }
 }
@@ -59,6 +80,7 @@ struct FileConfig {
     registry: Option<RegistrySection>,
     net: Option<NetSection>,
     pack: Option<PackSection>,
+    server: Option<ServerSection>,
 }
 
 #[derive(Deserialize, Default)]
@@ -79,6 +101,34 @@ struct NetSection {
 #[serde(deny_unknown_fields)]
 struct PackSection {
     compression: Option<i64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ServerSection {
+    stack: Option<String>,
+    port: Option<u16>,
+    map: Option<String>,
+    workshop_collection: Option<Text>,
+    db: Option<String>,
+    env: Option<String>,
+}
+
+/// A value written as a string or as a whole number (a Workshop ID).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Text {
+    String(String),
+    Number(u64),
+}
+
+impl Text {
+    fn into_string(self) -> String {
+        match self {
+            Text::String(s) => s,
+            Text::Number(n) => n.to_string(),
+        }
+    }
 }
 
 /// Values given as flags; `None` keeps the configured value.
@@ -120,6 +170,13 @@ fn parse_bool(name: &str, v: &str) -> Result<bool, ConfigError> {
             name: name.into(),
             message: format!("'{other}' is not a boolean"),
         }),
+    }
+}
+
+/// Sets `field` to what a later layer gives, when it gives anything.
+fn replace<T>(field: &mut Option<T>, value: Option<T>) {
+    if value.is_some() {
+        *field = value;
     }
 }
 
@@ -188,6 +245,18 @@ impl Config {
         if let Some(v) = f.pack.and_then(|p| p.compression) {
             self.compression = v;
         }
+        if let Some(s) = f.server {
+            let server = &mut self.server;
+            replace(&mut server.stack, s.stack);
+            replace(&mut server.port, s.port);
+            replace(&mut server.map, s.map);
+            replace(
+                &mut server.workshop_collection,
+                s.workshop_collection.map(Text::into_string),
+            );
+            replace(&mut server.db, s.db);
+            replace(&mut server.env, s.env);
+        }
         Ok(())
     }
 
@@ -221,6 +290,25 @@ impl Config {
         }
         if let Some(v) = num(&["FPKG_PACK_COMPRESSION"])? {
             self.compression = v;
+        }
+        if let Some((n, v)) = env(&["FPKG_SERVER_PORT"]) {
+            self.server.port = Some(v.trim().parse::<u16>().map_err(|_| ConfigError::Env {
+                name: n,
+                message: format!("'{v}' is not a port"),
+            })?);
+        }
+        let server = &mut self.server;
+        for (name, field) in [
+            ("FPKG_SERVER_STACK", &mut server.stack),
+            ("FPKG_SERVER_MAP", &mut server.map),
+            (
+                "FPKG_SERVER_WORKSHOP_COLLECTION",
+                &mut server.workshop_collection,
+            ),
+            ("FPKG_SERVER_DB", &mut server.db),
+            ("FPKG_SERVER_ENV", &mut server.env),
+        ] {
+            replace(field, std::env::var(name).ok());
         }
         Ok(())
     }
@@ -331,5 +419,41 @@ mod tests {
         assert!(c.apply_file(&project.join(".fpkg/config.toml")).is_err());
         c.compression = 12;
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn server_section_layers() {
+        let t = tempfile::tempdir().unwrap();
+        let user = t.path().join("user.toml");
+        std::fs::write(
+            &user,
+            "[server]\nstack = \"mine\"\nport = 27200\nworkshop_collection = 1683881254\n",
+        )
+        .unwrap();
+        let project = t.path().join("project.toml");
+        std::fs::write(
+            &project,
+            "[server]\nmap = \"rp_city24_v2\"\nworkshop_collection = \"\"\ndb = \"postgres\"\n",
+        )
+        .unwrap();
+        let mut c = Config::default();
+        c.apply_file(&user).unwrap();
+        assert_eq!(c.server.workshop_collection.as_deref(), Some("1683881254"));
+        c.apply_file(&project).unwrap();
+        assert_eq!(
+            c.server,
+            ServerConfig {
+                stack: Some("mine".into()),
+                port: Some(27200),
+                map: Some("rp_city24_v2".into()),
+                workshop_collection: Some(String::new()),
+                db: Some("postgres".into()),
+                env: None,
+            }
+        );
+        std::fs::write(&project, "[server]\nport = 70000\n").unwrap();
+        assert!(c.apply_file(&project).is_err(), "a port above 65535");
+        std::fs::write(&project, "[server]\nname = \"x\"\n").unwrap();
+        assert!(c.apply_file(&project).is_err(), "an unknown key");
     }
 }
