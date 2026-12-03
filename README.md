@@ -654,16 +654,55 @@ compose files fpkg gives Compose an override of its own on standard input, which
   outside the container, so the folder is mounted, not the link. A link that leads nowhere is
   an error (exit 2), since the server would miss the package;
 - keeps the SQLite database in a volume of the stack instead of the checkout's `docker/sqlite/`;
-- labels the server container and the network of the stack with the project directory.
+- runs the image of the checkout (below);
+- labels every container, network and volume of the stack with the project directory, and
+  the server container also with the flux checkout and the database.
 
-**Stacks.** Each stack is a Compose project of its own, `fpkg-<project id>` unless `--stack`
-or `[server] stack` names another, so that several run side by side, each on its own port
-(`--port`; 27115 unless set, so that a stack does not take 27015). fpkg works only on stacks it
-started: `up`, `check`, `down` and `console` refuse (exit 2) a stack whose container and network
-lack its label, such as one started by hand with `docker compose up`, and `up` and `check`
-refuse to replace a stack of the same name that runs another project directory, which `down`
-removes. `errors`, `wait` and `logs` read any stack. `fpkg server list` shows the stacks fpkg
+`fpkg server config` prints the configuration Compose makes of all this (`docker compose
+config`), with the settings `up` would use, and starts nothing.
+
+**Stacks.** Each stack is a Compose project of its own, `fpkg-<project id>-<hash>` unless
+`--stack` or `[server] stack` names another, where the hash is the first 8 hexadecimal digits
+of the SHA-256 of the project directory: each checkout of a project (a worktree, say) has a
+stack of its own, and several run side by side. `fpkg server list` shows the stacks fpkg
 started, running or not, with their port, database and project.
+
+fpkg works only on what it started:
+
+- `up`, `check`, `down` and `console` refuse (exit 2) a stack whose containers or networks
+  lack its label, such as one started by hand with `docker compose up` or by an older script.
+- `up` and `check` refuse a stack that runs another project directory, and one whose volumes
+  lack the label or were created for another directory, since they would take those volumes
+  over. Compose keeps a volume that exists as it was created (it asks whether to recreate it,
+  which would lose its data, and fpkg answers no), so fpkg cannot label the volumes of a
+  stack that something else created: the error names them, and either `docker volume rm`
+  them (what they hold is lost) or choose another `--stack`.
+- `down` and `console` refuse a stack that runs another project directory, unless `--stack`
+  names it.
+- `errors`, `wait` and `logs` read any stack, after a line on standard error that names the
+  project directory it runs (a warning when that is not the project where fpkg runs).
+- An answer from Docker that fpkg cannot read while it checks who started a stack (a failed or
+  short `docker inspect`, a daemon that does not answer within 30 seconds) is an error (exit
+  1), and nothing is changed.
+
+**Images.** Each flux checkout runs an image of its own, `<image of the compose file>:fpkg-<hash
+of the checkout directory>` (`flux-dev:fpkg-1a2b3c4d`), so that the entry point and the
+`lua_shared` of the image are those of the checkout the stack runs, and building one checkout's
+image leaves every other stack's alone. The images share the layers that are the same, which is
+all of them before the entry point is copied in. `up` builds the image when it is missing,
+with a line that says so and Compose's progress on standard error, and pulls the images of the
+database that are missing, before the stack starts and the boot timeout is counted. It warns
+when the image is older than the checkout's Dockerfile or a file directly in its `docker/`
+folder: `fpkg server build` rebuilds it. Each image is a few hundred megabytes of layers of its
+own beyond the shared ones; `docker image rm flux-dev:fpkg-<hash>` removes one that no stack
+runs.
+
+**Ports.** A stack runs on the port that is set (`--port`, `[server] port`), which no other
+stack's running container may publish (exit 2, naming the stack that does); else on the port
+it had; else on the first port from 27115 that no running container publishes (up to 27214),
+so that a stack does not take 27015, where a server started by hand is. A port that a program
+outside Docker holds, or that another `up` takes in the same moment, makes `docker compose up`
+fail.
 
 **Commands.**
 
@@ -684,43 +723,54 @@ started, running or not, with their port, database and project.
   prints on a red background, with the stack after it. A warning is a line that starts with
   `lua_shared: ` or `NL: ` (after an optional `#`), but not the lines in which lua_shared names
   its environment or runs a changed gamemode file again, or a `<file>:<line>:<column>:
-  warning: ` line.
+  warning: ` line (the line and column in ASCII digits).
 - `console [--idle S] <command...>` types the command into the server console through the
   attach endpoint of the Docker API, followed by the `echo` of a marker, and prints what the
-  console printed up to the marker (without the echo of the typed lines and without escape
-  sequences), plus what follows until the console has been quiet for `--idle` seconds (1),
-  which catches answers that come from database callbacks. Every word after the options is the
-  command's, as with `fpkg run`. It fails when the marker does not come within 15 seconds, and
-  needs a Docker daemon on a Unix socket (the endpoint of the current Docker context), so not
-  on Windows.
+  console printed up to the marker (without the echo of the typed lines, which only a console
+  on a terminal prints, and without escape sequences), plus what follows until the console has
+  been quiet for `--idle` seconds (1), which catches answers that come from database
+  callbacks. Every word after the options is the command's, as with `fpkg run`; the command is
+  one line without control characters (`^C` would stop the server, `^P^Q` detach from it). It
+  fails when the console closes before the marker, or the marker does not come within 15
+  seconds, and needs a Docker daemon on a Unix socket (the endpoint of the current Docker
+  context), so not on Windows.
 - `logs [-f]` prints the log since the server started, without escape sequences and carriage
   returns; the words after the options go to `docker logs` (`--tail 50`, `--timestamps`).
-- `check` is `up` followed by the removal of the stack (its volumes stay), with the exit code
-  of `up`. The stack is removed when `docker compose up` fails as well.
+- `check` is `up` followed by the removal of the containers and network its `up` created, once
+  Docker still says that they are this project's (the volumes stay), with the exit code of
+  `up`. They are removed when `docker compose up` fails as well. Ctrl+C or SIGTERM stops the
+  wait or the start, removes them without waiting for the server to stop, and exits 130; a
+  second one ends fpkg at once and leaves the stack (`fpkg server down` removes it). On
+  Windows Ctrl+C ends fpkg as any program.
 - `down [--volumes]` stops the server, then the database containers, and removes them and the
-  network of the stack; `--volumes` also removes its volumes: the databases, the server's data
-  and the Workshop downloads.
-- `build [--flux DIR] [args...]` builds the development image (`docker compose build`, with
+  network of the stack; `--volumes` also removes the volumes fpkg created for it: the
+  databases, the server's data and the Workshop downloads. It leaves volumes that lack its
+  label, with a warning, and refuses (exit 2) a stack that has only such volumes.
+- `build [--flux DIR] [args...]` builds the image of the checkout (`docker compose build`, with
   the words after the options: `--no-cache-filter lua_shared` downloads the newest build of
-  Flux's `lua_shared.so`). The image is shared by every stack.
+  Flux's `lua_shared.so`).
 
 Exit codes: `up`, `check`, `wait` and `errors` exit 1 when the log has a Lua error or a
 lua_shared warning, or the server did not boot; any command exits 1 when the stack is not up,
-the server is not running, a Docker command fails or the console does not answer, and 2 for a
-usage error: a stack fpkg did not start, a project that is not a gamemode or has no flux
-checkout, a link that leads nowhere. With `--json`, `up`, `check`, `wait` and `errors` print
-`{stack, boot, report}` (`boot` with `booted`, `start`, `boot`, `reason` and `tail`, `report`
-with `errors`, `warnings` and `entries` of `kind`, `text` and `count`), `console` prints
-`{stack, command, answer, complete}` and `list` a list of stacks.
+the server is not running, a Docker command fails or does not answer, or the console does not
+answer, 2 for a usage error or what fpkg leaves to a human: a stack or volumes fpkg did not
+start or that run another checkout, a port another stack publishes, a project that is not a
+gamemode or has no flux checkout, a link that leads nowhere, and 130 after Ctrl+C or SIGTERM
+during `check`. With `--json`, `up`, `check`, `wait` and `errors` print `{stack, boot,
+report}` (`up` and `check` with the `project` and the `port` as well; `boot` with `booted`,
+`start`, `boot`, `reason` and `tail`, `report` with `errors`, `warnings` and `entries` of
+`kind`, `text` and `count`), `console` prints `{stack, command, answer, complete}` and `list` a
+list of stacks.
 
 **Settings.** Each comes from its flag, else the `[server]` key of the configuration (see
 [Configuration](#configuration); an environment variable `FPKG_SERVER_<KEY>` overrides the
-files), else its default:
+files), else its default. The values of `[server]` are checked by `fpkg server` (a wrong one
+is an error of `fpkg server` alone, exit 2):
 
 | Setting | Flag | `[server]` key | Default |
 | --- | --- | --- | --- |
-| The stack (a Compose project name) | `--stack` | `stack` | `fpkg-<project id>` |
-| The port on the host | `--port` | `port` | 27115 |
+| The stack (a Compose project name) | `--stack` | `stack` | `fpkg-<project id>-<hash>` |
+| The port on the host | `--port` | `port` | the stack's, else the first free from 27115 |
 | The database | `--db` | `db` | `sqlite` |
 | The environment of Flux | `--env` | `env` | `development` |
 | The map | `--map` | `map` | the compose file's, `gm_construct` |
@@ -732,11 +782,23 @@ The project gives the gamemode and the directory that are mounted (passed to Com
 checkout of flux-ce that reads those). fpkg sets these variables of the compose file and
 `FLUX_PORT`, `FLUX_ENV`, `FLUX_MAP` and `FLUX_WORKSHOP_COLLECTION` itself, and takes the ones a
 setting leaves unset out of the environment of Compose, so that the checkout's `.env` file and
-the defaults of the compose file apply rather than whatever the shell has; it drops
-`COMPOSE_PROFILES` too, so that `--db` alone picks the database. Other variables, such as
-`FLUX_UID`, reach Compose from the environment. A project's `.fpkg/config.toml` is the place for
-what every developer of the project shares (`map`, `workshop_collection`), the user config and
-the environment for what is one machine's or one agent's (`stack`, `port`).
+the defaults of the compose file apply rather than whatever the shell has. It sets
+`COMPOSE_PROFILES` to nothing, which a `COMPOSE_PROFILES` in the checkout's `.env` does not
+override, so that `--db` alone picks the database. Other variables, such as `FLUX_UID`, reach
+Compose from the environment. A project's `.fpkg/config.toml` is the place for what every
+developer of the project shares (`map`, `workshop_collection`), the user config and the
+environment for what is one machine's or one agent's (`stack`, `port`).
+
+**From the flux-server script.** fpkg reads none of the script's variables, and warns of each
+that is set, with what takes its place: `FLUX_SERVER_PROJECT` is `--stack` (or
+`FPKG_SERVER_STACK`), `FLUX_PORT` is `--port`, `FLUX_MAP` is `--map`, `FLUX_ENV` is `fpkg
+--env`, `FLUX_WORKSHOP_COLLECTION` is `--workshop-collection` (each also as `FPKG_SERVER_<KEY>`),
+`FLUX_CE` is `--flux` or `fpkg link`, and `FLUX_PROJECT`, `FLUX_PROJECT_PATH`, `FLUX_SCHEMA`
+and `FLUX_SCHEMA_PATH` are the project (`--project`). While `FLUX_SERVER_PROJECT` is set,
+`down` refuses to run without `--stack`, since the stack the variable names is not the one
+`down` would remove. The script's stacks lack fpkg's labels, so fpkg leaves them, and their
+volumes, as they are: `docker compose -p <name> down` removes such a stack, and `docker volume
+rm` its volumes.
 
 ### Commands
 
@@ -779,8 +841,9 @@ fpkg server errors               report the Lua errors and warnings of the log s
 fpkg server logs [-f] [args...]  the log since the server started, without colors
 fpkg server console [--idle s] <command...>  type a command into the server console, print its answer
 fpkg server check [...]          up, report, down
-fpkg server down [--volumes]     stop and remove the stack (and its volumes)
-fpkg server build [--flux dir] [args...]  build the development image (docker compose build)
+fpkg server config [...]         the Compose configuration up would start the stack with
+fpkg server down [--volumes]     stop and remove the stack (and the volumes fpkg created for it)
+fpkg server build [--flux dir] [args...]  build the image of the flux checkout (docker compose build)
 fpkg server list                 the stacks fpkg server started: stack, state, port, database, project
 ```
 
@@ -875,7 +938,7 @@ timeout_seconds = 30
 compression = 6
 
 [server]
-stack = "fpkg-hl2rp"
+stack = "hl2rp-main"
 port = 27115
 db = "sqlite"
 env = "development"
@@ -906,8 +969,12 @@ cargo clippy --all-targets
 ```
 
 The e2e tests of `fpkg server` run it against a stand-in for the `docker` CLI (a shell script
-first in `PATH` that records how it is called and answers from files), so they need no
-Docker; its log reading is checked against logs and reports in `tests/fixtures/server/`.
+first in `PATH` that keeps the containers, networks and volumes of a stack as files and
+changes them as Docker would), so they need no Docker; its log reading is checked against
+logs and reports in `tests/fixtures/server/`, and its console against a stand-in for the
+attach endpoint on a Unix socket. `FPKG_TEST_DOCKER=1 cargo test -p fpkg --test e2e
+real_compose` also checks the override with the real `docker compose config`, which creates
+nothing.
 
 The conformance suite always runs against a `FileRegistry` and against a small
 reference HTTP server (`tests/support/mock_registry.rs`). `cargo test -p fpkg-core
