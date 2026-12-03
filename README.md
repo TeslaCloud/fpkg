@@ -686,16 +686,17 @@ fpkg works only on what it started:
   1), and nothing is changed.
 
 **Images.** Each flux checkout runs an image of its own, `<image of the compose file>:fpkg-<hash
-of the checkout directory>` (`flux-dev:fpkg-1a2b3c4d`), so that the entry point and the
-`lua_shared` of the image are those of the checkout the stack runs, and building one checkout's
-image leaves every other stack's alone. The images share the layers that are the same, which is
-all of them before the entry point is copied in. `up` builds the image when it is missing,
-with a line that says so and Compose's progress on standard error, and pulls the images of the
-database that are missing, before the stack starts and the boot timeout is counted. It warns
-when the image is older than the checkout's Dockerfile or a file directly in its `docker/`
-folder: `fpkg server build` rebuilds it. Each image is a few hundred megabytes of layers of its
-own beyond the shared ones; `docker image rm flux-dev:fpkg-<hash>` removes one that no stack
-runs.
+of the checkout directory>` (`flux-dev:fpkg-1a2b3c4d`), built from that checkout's Dockerfile and entry point, so that
+a stack runs the entry point of the checkout it runs, and building one checkout's image leaves
+every other stack's alone. `up` builds the image when it is missing, with a line
+that says so and Compose's progress on standard error, and pulls the images of the database
+that are missing, before the stack starts and the boot timeout is counted. The image is
+labelled with a hash of the checkout's Dockerfile and the files directly in its `docker/`
+folder, and `up` warns when they have changed since: `fpkg server build` rebuilds it. Images
+share the layers that are the same: the image of a checkout whose files match another's costs
+no disk of its own, and one whose entry point differs only the few kilobytes of the layers
+from the entry point on; a change near the top of the Dockerfile copies the 7 GB layer of the
+Garry's Mod server. `docker image rm flux-dev:fpkg-<hash>` removes an image no stack runs.
 
 **Ports.** A stack runs on the port that is set (`--port`, `[server] port`), which no other
 stack's running container may publish (exit 2, naming the stack that does); else on the port
