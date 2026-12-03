@@ -18,8 +18,9 @@ use super::{Env, code, json, ok, read, text};
 ///   the label of their `--filter` (`ps -q` takes `ps-takes` seconds, and writes its
 ///   process id to `ps.pid`, while that file exists), `inspect` joins them (and fails for an id it lacks, or
 ///   for every id while `inspect-fails` exists), `rm` (which fails while `rm-fails`
-///   exists, and takes `rm-takes` seconds), `network rm` and `volume rm` delete them, and
-///   `stop` takes `stop-takes` seconds;
+///   exists, and takes `rm-takes` seconds), `network rm` (which sends SIGINT to fpkg as it
+///   ends while `signal-at-end` exists) and `volume rm` delete them, and `stop` takes
+///   `stop-takes` seconds;
 /// - `up/` holds what `compose up` adds to them, labelled for the stack it names (volumes
 ///   that exist stay as they are);
 /// - `ports` is what `ps --format` prints, `log` what `logs` prints, `follow` how long
@@ -80,7 +81,9 @@ case "$1" in
   network)
     case "$2" in
       ls) shift 2; ids networks "$@" ;;
-      rm) shift 2; for id in "$@"; do rm -f "$d/networks/$id.json"; done ;;
+      rm)
+        shift 2; for id in "$@"; do rm -f "$d/networks/$id.json"; done
+        if [ -f "$d/signal-at-end" ]; then kill -INT "$PPID"; fi ;;
     esac ;;
   volume)
     case "$2" in
@@ -957,7 +960,7 @@ fn a_signal_during_a_removal_goes_on_to_remove() {
     let o = signalled(&s, &["server", "down"], "rm -f", Signal::CtrlCAgain);
     assert!(
         stderr(&o).ends_with(
-            "\nfpkg: quit at once; the docker command under way runs on, and fpkg server down removes what is left of the stack\n"
+            "\nfpkg: quit at once; a docker step of a removal that was under way runs on, nothing more is done, and fpkg server down, with the --stack you gave if you gave one, removes what is left of the stack\n"
         ),
         "a second Ctrl+C a second later quits: {}",
         text(&o)
@@ -977,6 +980,26 @@ fn a_signal_during_a_removal_goes_on_to_remove() {
         s.left("containers").is_empty() && s.left("networks").is_empty(),
         "a Ctrl+C typed in the terminal does not reach docker rm: {}",
         text(&o)
+    );
+}
+
+#[test]
+fn a_signal_after_the_last_step_has_its_line() {
+    let s = Setup::new();
+    s.running(&s.root());
+    s.put("signal-at-end", "");
+    let o = code(s.fpkg(&["server", "down"]), 130);
+    let err = stderr(&o);
+    assert!(s.left("containers").is_empty() && s.left("networks").is_empty());
+    assert_eq!(err.matches("interrupted: ").count(), 1, "{err}");
+    assert!(
+        err.contains(
+            "interrupted: the signal came after the last step, so nothing was left unfinished\n"
+        ) || err.contains(&format!(
+            "interrupted: finishing the removal of the stack {}; another Ctrl+C",
+            s.stack
+        )),
+        "{err}"
     );
 }
 

@@ -1182,7 +1182,9 @@ fn up(ctx: &Ctx, start: &ServerStart, check: bool) -> Result<()> {
         ));
         let (containers, networks, _) = remove(ctx, name, explicit, &stack, &[])?;
         if signals::interrupted() {
-            signals::notice();
+            signals::closing(&format!(
+                "the signal came once the removal of what was left of the stack {name} was done"
+            ));
             removed(ctx, name, containers, networks, None);
             ctx.out.note("Nothing was started.");
             return Err(exit_silent(EXIT_INTERRUPTED));
@@ -1226,15 +1228,20 @@ fn up(ctx: &Ctx, start: &ServerStart, check: bool) -> Result<()> {
             wait(ctx, name, stack, start.timeout, Some(extra))
         }
     };
-    signals::notice();
     if check {
+        signals::notice();
         clean_up(ctx, name, explicit, root, started.ok().as_ref())?;
     }
+    signals::closing(AFTER_THE_LAST_STEP);
     if signals::interrupted() {
         return Err(exit_silent(EXIT_INTERRUPTED));
     }
     status(result?)
 }
+
+/// What the line says when a signal came after the last step of a command.
+const AFTER_THE_LAST_STEP: &str =
+    "the signal came after the last step, so nothing was left unfinished";
 
 /// The end of `up` after Ctrl+C or SIGTERM before it changed the stack.
 fn untouched(ctx: &Ctx, name: &str) -> anyhow::Error {
@@ -1382,8 +1389,11 @@ fn remove(
         args.extend(stack.networks.iter().map(|n| n.id.clone()));
         run_quietly(ctx, &args).map_err(fail)?;
     }
-    signals::notice();
-    if volumes.is_empty() || signals::interrupted() {
+    if volumes.is_empty() {
+        return Ok((stack.containers.len(), stack.networks.len(), 0));
+    }
+    if signals::interrupted() {
+        signals::notice();
         return Ok((stack.containers.len(), stack.networks.len(), 0));
     }
     signals::finishing(format!(
@@ -1848,6 +1858,7 @@ fn down(ctx: &Ctx, t: &Target, volumes: bool) -> Result<()> {
             "left the volumes fpkg server did not create: {foreign} (docker volume rm {foreign} removes them, and what they hold is lost)"
         ));
     }
+    signals::closing(AFTER_THE_LAST_STEP);
     if signals::interrupted() {
         return Err(exit_silent(EXIT_INTERRUPTED));
     }

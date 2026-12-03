@@ -27,7 +27,7 @@ const AGAIN_AFTER_MS: u64 = 1000;
 
 /// What the handler writes when another signal ends the process.
 #[cfg(unix)]
-const QUIT: &[u8] = b"\nfpkg: quit at once; the docker command under way runs on, and fpkg server down removes what is left of the stack\n";
+const QUIT: &[u8] = b"\nfpkg: quit at once; a docker step of a removal that was under way runs on, nothing more is done, and fpkg server down, with the --stack you gave if you gave one, removes what is left of the stack\n";
 
 /// Whether a signal has come since `catch`.
 pub fn interrupted() -> bool {
@@ -85,6 +85,14 @@ pub fn notice() {
         eprintln!("interrupted: another Ctrl+C a second from now quits at once");
     } else {
         eprintln!("interrupted: {what}; another Ctrl+C a second from now quits at once");
+    }
+}
+
+/// At the end of a command: once a signal has come and no line has said so yet, says
+/// `what`, which tells that the signal came when nothing was left to finish.
+pub fn closing(what: &str) {
+    if interrupted() && !TOLD.swap(true, Ordering::SeqCst) {
+        eprintln!("interrupted: {what}");
     }
 }
 
