@@ -713,6 +713,24 @@ fn the_files_an_image_is_built_from() {
     assert_ne!(inputs_hash(&a), hash, "no Dockerfile");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_docker_call_that_takes_too_long() {
+    let mut c = std::process::Command::new("sleep");
+    c.arg("10");
+    let t = Instant::now();
+    let limit = docker::Limit {
+        time: Duration::from_secs(1),
+        ..docker::REMOVAL
+    };
+    let e = docker::run_command(c, "volume rm", limit).unwrap_err();
+    assert!(t.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        e.to_string(),
+        "docker volume rm did not finish within 1s: Docker may still be doing it"
+    );
+}
+
 #[test]
 fn compose_gets_the_project_and_the_settings() {
     let settings = Settings {

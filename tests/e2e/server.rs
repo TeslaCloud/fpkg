@@ -14,17 +14,21 @@ use super::{Env, code, json, ok, read, text};
 
 /// The stand-in. Its state is in `$FAKE_DOCKER`:
 /// - `containers/`, `networks/` and `volumes/` hold one `<id>.json` per resource, as
-///   `docker inspect` describes it; `ps -q`, `network ls` and `volume ls` list them,
-///   `inspect` joins them (and fails for an id it lacks, or for every id while
-///   `inspect-fails` exists), `rm`, `network rm` and `volume rm` delete them;
-/// - `up/` holds what `compose up` adds to them (volumes that exist stay as they are);
+///   `docker inspect` describes it; `ps -q`, `network ls` and `volume ls` list those with
+///   the label of their `--filter`, `inspect` joins them (and fails for an id it lacks, or
+///   for every id while `inspect-fails` exists), `rm` (which fails while `rm-fails`
+///   exists, and takes `rm-takes` seconds), `network rm` and `volume rm` delete them, and
+///   `stop` takes `stop-takes` seconds;
+/// - `up/` holds what `compose up` adds to them, labelled for the stack it names (volumes
+///   that exist stay as they are);
 /// - `ports` is what `ps --format` prints, `log` what `logs` prints, `follow` how long
 ///   `logs -f` then keeps the stream open, `swap/` containers that replace the stack's
 ///   while `logs -f` runs;
 /// - `config.json` is what `compose config --format json` prints, and `compose config`
 ///   prints the override;
 /// - `missing` is the start of the names of the images `image inspect` does not find,
-///   until `compose build` builds them, which takes `build-takes` seconds; `inputs` is the
+///   until `compose build` builds them, which takes `build-takes` seconds and puts the
+///   containers of `during-build/` into the stack; `inputs` is the
 ///   label of the images with the hash of the files they were built from; `compose-exit`
 ///   is the exit code of `compose`; `context` the endpoint of the context.
 ///
@@ -33,7 +37,23 @@ use super::{Env, code, json, ok, read, text};
 const FAKE_DOCKER: &str = r#"#!/bin/sh
 d="$FAKE_DOCKER"
 echo "$*" >> "$d/calls"
-ids() { ls "$d/$1" 2>/dev/null | sed 's/\.json$//'; }
+ids() {
+  kind=$1; shift; want=""
+  while [ $# -gt 0 ]; do
+    if [ "$1" = "--filter" ]; then want=${2#label=}; shift; fi
+    shift
+  done
+  for f in "$d/$kind/"*.json; do
+    [ -f "$f" ] || continue
+    case "$want" in
+      "") ;;
+      *=*) grep -q "\"${want%%=*}\":\"${want#*=}\"" "$f" || continue ;;
+      *) grep -q "\"$want\":" "$f" || continue ;;
+    esac
+    basename "$f" .json
+  done
+}
+relabel() { sed "s/\"com.docker.compose.project\":\"[^\"]*\"/\"com.docker.compose.project\":\"$2\"/" "$1"; }
 fails() {
   if [ -f "$d/inspect-fails" ]; then echo "Error response from daemon: try again" >&2; exit 1; fi
 }
@@ -51,22 +71,25 @@ case "$1" in
   ps)
     case "$*" in
       *--format*) cat "$d/ports" 2>/dev/null || true ;;
-      *) ids containers ;;
+      *) shift; ids containers "$@" ;;
     esac ;;
   inspect) fails; kind=$3; shift 3; join "${kind}s" "$@" ;;
   network)
     case "$2" in
-      ls) ids networks ;;
+      ls) shift 2; ids networks "$@" ;;
       rm) shift 2; for id in "$@"; do rm -f "$d/networks/$id.json"; done ;;
     esac ;;
   volume)
     case "$2" in
-      ls) ids volumes ;;
+      ls) shift 2; ids volumes "$@" ;;
       inspect) fails; shift 2; join volumes "$@" ;;
       rm) shift 2; for id in "$@"; do rm -f "$d/volumes/$id.json"; done ;;
     esac ;;
-  stop) ;;
-  rm) shift; for id in "$@"; do case "$id" in -*) ;; *) rm -f "$d/containers/$id.json" ;; esac; done ;;
+  stop) if [ -f "$d/stop-takes" ]; then exec sleep "$(cat "$d/stop-takes")"; fi ;;
+  rm)
+    if [ -f "$d/rm-fails" ]; then echo "Error response from daemon: No such container: gone" >&2; exit 1; fi
+    if [ -f "$d/rm-takes" ]; then sleep "$(cat "$d/rm-takes")"; fi
+    shift; for id in "$@"; do case "$id" in -*) ;; *) rm -f "$d/containers/$id.json" ;; esac; done ;;
   image)
     for tag; do :; done
     if [ -f "$d/missing" ]; then
@@ -101,9 +124,17 @@ case "$1" in
     if [ "$code" != 0 ]; then echo "compose failed" >&2; exit "$code"; fi
     case "$*" in
       *" up -d"*)
-        for kind in containers networks; do cp "$d/up/$kind/"* "$d/$kind/" 2>/dev/null; done
-        for f in "$d/up/volumes/"*; do [ -f "$f" ] || continue; [ -f "$d/volumes/${f##*/}" ] || cp "$f" "$d/volumes/"; done ;;
-      *" build"*) rm -f "$d/missing"; if [ -f "$d/build-takes" ]; then exec sleep "$(cat "$d/build-takes")"; fi ;;
+        stack=$(echo " $* " | sed -n 's/.* -p \([^ ]*\) .*/\1/p')
+        for kind in containers networks; do
+          for f in "$d/up/$kind/"*; do [ -f "$f" ] && relabel "$f" "$stack" > "$d/$kind/${f##*/}"; done
+        done
+        for f in "$d/up/volumes/"*; do
+          [ -f "$f" ] || continue; [ -f "$d/volumes/${f##*/}" ] || relabel "$f" "$stack" > "$d/volumes/${f##*/}"
+        done ;;
+      *" build"*)
+        rm -f "$d/missing"
+        if [ -d "$d/during-build" ]; then cp "$d/during-build/"* "$d/containers/"; fi
+        if [ -f "$d/build-takes" ]; then exec sleep "$(cat "$d/build-takes")"; fi ;;
       *" config") cat "$d/override.yml" ;;
     esac ;;
   *) echo "fake docker: unknown command $1" >&2; exit 64 ;;
@@ -119,12 +150,17 @@ struct Setup {
     bin: PathBuf,
     project: PathBuf,
     flux: PathBuf,
+    /// The default stack of the project.
+    stack: String,
 }
 
-/// The labels of a resource of the stack `fpkg-rp` started for `project`, or of one
-/// started by hand when `project` is `None`.
-fn labels(project: Option<&Path>, service: Option<&str>) -> serde_json::Value {
-    let mut l = serde_json::json!({ "com.docker.compose.project": "fpkg-rp" });
+/// The stack of what `compose up` creates until the stand-in labels it for its stack.
+const PENDING: &str = "pending";
+
+/// The labels of a resource of `stack` started for `project`, or of one started by hand
+/// when `project` is `None`.
+fn labels(stack: &str, project: Option<&Path>, service: Option<&str>) -> serde_json::Value {
+    let mut l = serde_json::json!({ "com.docker.compose.project": stack });
     if let Some(p) = project {
         l["dev.fluxpkg.project"] = p.display().to_string().into();
     }
@@ -137,12 +173,18 @@ fn labels(project: Option<&Path>, service: Option<&str>) -> serde_json::Value {
     l
 }
 
-/// The server container `id` as `docker inspect` describes it.
-fn container(id: &str, project: Option<&Path>, running: bool, port: u16) -> serde_json::Value {
+/// The server container `id` of `stack` as `docker inspect` describes it.
+fn container(
+    stack: &str,
+    id: &str,
+    project: Option<&Path>,
+    running: bool,
+    port: u16,
+) -> serde_json::Value {
     serde_json::json!({
         "Id": id,
         "State": { "Running": running, "Status": if running { "running" } else { "exited" }, "StartedAt": "2026-12-03T11:40:12.5Z" },
-        "Config": { "Labels": labels(project, Some("flux")) },
+        "Config": { "Labels": labels(stack, project, Some("flux")) },
         "HostConfig": { "PortBindings": { "27015/udp": [{ "HostPort": port.to_string() }] } }
     })
 }
@@ -176,12 +218,14 @@ impl Setup {
 
         let project = env.root.join("rp");
         make_project(&project);
+        let stack = default_stack(&project);
         let s = Setup {
             env,
             fake,
             bin,
             project,
             flux,
+            stack,
         };
         s.put(
             "config.json",
@@ -291,47 +335,71 @@ impl Setup {
     fn will_start(&self, project: &Path, running: bool) {
         self.put_json(
             "up/containers/c1.json",
-            &container("c1", Some(project), running, 27115),
+            &container(PENDING, "c1", Some(project), running, 27115),
         );
         self.put_json(
             "up/networks/n1.json",
-            &serde_json::json!({ "Id": "n1", "Labels": labels(Some(project), None) }),
+            &serde_json::json!({ "Id": "n1", "Labels": labels(PENDING, Some(project), None) }),
         );
         for v in ["fpkg-rp_data", "fpkg-rp_sqlite"] {
             self.put_json(
                 &format!("up/volumes/{v}.json"),
-                &serde_json::json!({ "Name": v, "Labels": labels(Some(project), None) }),
+                &serde_json::json!({ "Name": v, "Labels": labels(PENDING, Some(project), None) }),
             );
         }
     }
 
-    /// A stack that is up already, as `up` would leave it.
+    /// The default stack, up already as `up` would leave it.
     fn running(&self, project: &Path) {
+        self.running_as(&self.stack, project);
+    }
+
+    /// The stack `stack`, up already as `up` would leave it.
+    fn running_as(&self, stack: &str, project: &Path) {
         self.will_start(project, true);
+        let pending = format!("\"com.docker.compose.project\":\"{PENDING}\"");
+        let named = format!("\"com.docker.compose.project\":\"{stack}\"");
         for kind in ["containers", "networks", "volumes"] {
             for entry in std::fs::read_dir(self.fake.join("up").join(kind)).unwrap() {
                 let entry = entry.unwrap();
-                std::fs::copy(entry.path(), self.fake.join(kind).join(entry.file_name())).unwrap();
+                let text = read(&entry.path()).replace(&pending, &named);
+                std::fs::write(self.fake.join(kind).join(entry.file_name()), text).unwrap();
             }
         }
     }
 
-    /// A volume of the stack, made by fpkg for `project` or else by someone else.
+    /// A volume of the default stack, made by fpkg for `project` or else by someone else.
     fn volume(&self, name: &str, project: Option<&Path>) {
+        self.volume_in(&self.stack, name, project);
+    }
+
+    /// A volume of `stack`, made by fpkg for `project` or else by someone else.
+    fn volume_in(&self, stack: &str, name: &str, project: Option<&Path>) {
         self.put_json(
             &format!("volumes/{name}.json"),
-            &serde_json::json!({ "Name": name, "Labels": labels(project, None) }),
+            &serde_json::json!({ "Name": name, "Labels": labels(stack, project, None) }),
         );
     }
 
-    /// A stack started by hand: its container and network lack fpkg's label.
+    /// The default stack, started by hand: its container and network lack fpkg's label.
     fn by_hand(&self) {
-        self.put_json("containers/h1.json", &container("h1", None, true, 27015));
+        self.put_json(
+            "containers/h1.json",
+            &container(&self.stack, "h1", None, true, 27015),
+        );
         self.put_json(
             "networks/hn.json",
-            &serde_json::json!({ "Id": "hn", "Labels": labels(None, None) }),
+            &serde_json::json!({ "Id": "hn", "Labels": labels(&self.stack, None, None) }),
         );
     }
+}
+
+/// The default stack of the project at `dir`: `fpkg-rp-` and the first 8 hexadecimal
+/// digits of the SHA-256 of its directory.
+fn default_stack(dir: &Path) -> String {
+    let root = dir.canonicalize().unwrap();
+    let hash = fpkg_core::sha256_hex(root.as_os_str().as_encoded_bytes());
+    format!("fpkg-rp-{}", &hash[..8])
 }
 
 /// A gamemode project at `dir` whose packages are linked from the folder next to it.
@@ -668,7 +736,10 @@ fn check_leaves_what_it_did_not_start() {
     s.will_start(&root, true);
     s.put("log", BOOTED);
     let other = s.env.root.join("elsewhere");
-    s.put_json("swap/c9.json", &container("c9", Some(&other), true, 27115));
+    s.put_json(
+        "swap/c9.json",
+        &container(&s.stack, "c9", Some(&other), true, 27115),
+    );
     let o = ok(s.fpkg(&["server", "check"]));
     assert!(
         stderr(&o).contains("is no longer this project's, so check leaves it as it is"),
@@ -678,7 +749,10 @@ fn check_leaves_what_it_did_not_start() {
     assert_eq!(s.left("containers"), ["c9"]);
 
     std::fs::remove_file(s.fake.join("containers/c9.json")).unwrap();
-    s.put_json("swap/c8.json", &container("c8", Some(&root), true, 27115));
+    s.put_json(
+        "swap/c8.json",
+        &container(&s.stack, "c8", Some(&root), true, 27115),
+    );
     ok(s.fpkg(&["server", "check"]));
     assert_eq!(
         s.left("containers"),
@@ -691,10 +765,23 @@ fn check_leaves_what_it_did_not_start() {
     );
 }
 
-/// `fpkg server check`, sent SIGTERM once the stand-in has been called with `call`.
-fn check_until(s: &Setup, call: &str) -> Output {
+/// How a test signals fpkg.
+#[derive(Clone, Copy, Debug)]
+enum Signal {
+    /// SIGTERM to fpkg alone.
+    Term,
+    /// SIGTERM to fpkg twice at once, as `timeout` sends it to fpkg and then to its group.
+    TermTwice,
+    /// SIGINT to the process group of fpkg, as a Ctrl+C typed in the terminal.
+    CtrlC,
+}
+
+/// `fpkg <args>` in the project, in a process group of its own, sent `signal` once the
+/// stand-in has been called with `call`; it has to exit 130 within 20 seconds.
+fn signalled(s: &Setup, args: &[&str], call: &str, signal: Signal) -> Output {
+    use std::os::unix::process::CommandExt;
     let mut c = Command::new(env!("CARGO_BIN_EXE_fpkg"));
-    c.args(["server", "check"])
+    c.args(args)
         .current_dir(&s.project)
         .env("PWD", &s.project)
         .env("FPKG_CACHE_DIR", s.env.root.join("cache"))
@@ -702,7 +789,8 @@ fn check_until(s: &Setup, call: &str) -> Output {
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .process_group(0);
     for (k, v) in s.vars() {
         c.env(k, v);
     }
@@ -712,42 +800,185 @@ fn check_until(s: &Setup, call: &str) -> Output {
         assert!(t.elapsed() < Duration::from_secs(20), "no {call} in time");
         std::thread::sleep(Duration::from_millis(50));
     }
-    let killed = Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
+    let pid = child.id().to_string();
+    let group = format!("-{pid}");
+    let kills: Vec<Vec<&str>> = match signal {
+        Signal::Term => vec![vec!["-TERM", &pid]],
+        Signal::TermTwice => vec![vec!["-TERM", &pid], vec!["-TERM", &group]],
+        Signal::CtrlC => vec![vec!["-INT", "--", &group]],
+    };
+    for args in kills {
+        assert!(Command::new("kill").args(&args).status().unwrap().success());
+    }
     let o = child.wait_with_output().unwrap();
     assert!(t.elapsed() < Duration::from_secs(20), "{}", text(&o));
-    assert_eq!(o.status.code(), Some(130), "{}", text(&o));
+    assert_eq!(o.status.code(), Some(130), "{signal:?}: {}", text(&o));
     o
 }
 
 #[test]
-fn check_removes_what_it_started_after_sigterm() {
+fn check_removes_what_it_started_after_a_signal() {
     let s = Setup::new();
     let root = s.root();
     s.will_start(&root, true);
     s.put("follow", "30");
     s.put("log", "Starting the \"rp\" project\r\n");
-    let o = check_until(&s, "logs -f");
+    for signal in [Signal::Term, Signal::TermTwice, Signal::CtrlC] {
+        s.clear_calls();
+        let o = signalled(&s, &["server", "check"], "logs -f", signal);
+        assert!(
+            s.left("containers").is_empty() && s.left("networks").is_empty(),
+            "{signal:?}: {}",
+            text(&o)
+        );
+        assert!(
+            stdout(&o).contains("Flux did not boot: interrupted."),
+            "{}",
+            text(&o)
+        );
+    }
+
+    s.clear_calls();
+    s.put("missing", "flux-dev:fpkg-");
+    s.put("build-takes", "30");
+    let o = signalled(
+        &s,
+        &["server", "check"],
+        "compose --progress auto",
+        Signal::Term,
+    );
+    assert_eq!(verbs(&s), ["build flux"], "nothing starts: {}", text(&o));
+    assert!(s.left("containers").is_empty());
+}
+
+#[test]
+fn a_signal_during_a_removal_goes_on_to_remove() {
+    let s = Setup::new();
+    let root = s.root();
+    s.will_start(&root, true);
+    s.put("log", BOOTED);
+    s.put("stop-takes", "30");
+    let o = signalled(&s, &["server", "check"], "stop ", Signal::CtrlC);
+    assert!(
+        s.left("containers").is_empty() && s.left("networks").is_empty(),
+        "check removes the stack it started: {}",
+        text(&o)
+    );
+    assert!(
+        s.calls().iter().any(|c| c.starts_with("rm -f -v ")),
+        "{:?}",
+        s.calls()
+    );
+
+    s.running(&root);
+    s.clear_calls();
+    let o = signalled(&s, &["server", "check"], "stop ", Signal::CtrlC);
+    assert!(
+        s.left("containers").is_empty() && verbs(&s).is_empty(),
+        "the old stack is removed and nothing starts: {}",
+        text(&o)
+    );
+
+    s.running(&root);
+    s.clear_calls();
+    let o = signalled(&s, &["server", "down"], "stop ", Signal::CtrlC);
     assert!(
         s.left("containers").is_empty() && s.left("networks").is_empty(),
         "{}",
         text(&o)
     );
+    assert_eq!(s.left("volumes"), ["fpkg-rp_data", "fpkg-rp_sqlite"]);
+
+    std::fs::remove_file(s.fake.join("stop-takes")).unwrap();
+    s.put("rm-takes", "1");
+    s.running(&root);
+    s.clear_calls();
+    let o = signalled(&s, &["server", "down"], "rm -f", Signal::CtrlC);
     assert!(
-        stdout(&o).contains("Flux did not boot: interrupted."),
+        s.left("containers").is_empty() && s.left("networks").is_empty(),
+        "a Ctrl+C typed in the terminal does not reach docker rm: {}",
+        text(&o)
+    );
+}
+
+#[test]
+fn a_removal_that_fails_names_what_finishes_it() {
+    let s = Setup::new();
+    s.running(&s.root());
+    s.put("rm-fails", "");
+    let o = code(s.fpkg(&["server", "down"]), 1);
+    assert!(
+        stderr(&o).contains(&format!(
+            "docker rm failed: Error response from daemon: No such container: gone. Something else removed part of the stack {n} meanwhile. fpkg server down --stack {n} finishes the removal",
+            n = s.stack
+        )),
         "{}",
         text(&o)
     );
+    let o = code(s.fpkg(&["server", "down", "--volumes"]), 1);
+    assert!(
+        stderr(&o).contains(&format!(
+            "fpkg server down --stack {} --volumes finishes the removal, and what its volumes hold is lost",
+            s.stack
+        )),
+        "{}",
+        text(&o)
+    );
+}
 
-    s.clear_calls();
+#[test]
+fn a_stack_that_changes_while_the_image_is_built() {
+    let s = Setup::new();
+    let root = s.root();
+    s.will_start(&root, true);
+    s.put("log", BOOTED);
     s.put("missing", "flux-dev:fpkg-");
-    s.put("build-takes", "30");
-    let o = check_until(&s, "compose --progress auto");
-    assert_eq!(verbs(&s), ["build flux"], "nothing starts: {}", text(&o));
-    assert!(s.left("containers").is_empty());
+    s.put_json(
+        "during-build/h1.json",
+        &container(&s.stack, "h1", None, true, 27015),
+    );
+    let o = code(s.fpkg(&["server", "up"]), 2);
+    assert!(
+        stderr(&o).contains(&format!(
+            "the stack {n} changed while fpkg got ready to start it: the stack {n} was not started by fpkg server",
+            n = s.stack
+        )),
+        "{}",
+        text(&o)
+    );
+    assert_eq!(verbs(&s), ["build flux"]);
+    assert_eq!(s.left("containers"), ["h1"]);
+}
+
+#[test]
+fn a_container_that_compose_run_made_by_hand() {
+    let s = Setup::new();
+    let root = s.root();
+    s.running(&root);
+    s.put_json(
+        "containers/0123456789abcdef.json",
+        &serde_json::json!({
+            "Id": "0123456789abcdef",
+            "State": { "Running": true, "Status": "running", "StartedAt": "2026-12-03T11:40:12.5Z" },
+            "Config": { "Labels": {
+                "com.docker.compose.project": s.stack,
+                "com.docker.compose.service": "flux",
+                "com.docker.compose.oneoff": "True"
+            } }
+        }),
+    );
+    for args in [vec!["server", "up"], vec!["server", "down"]] {
+        let o = code(s.fpkg(&args), 2);
+        assert!(
+            stderr(&o).contains(&format!(
+                "the stack {} has containers that docker compose run made without fpkg server (0123456789ab), which leaves them as they are: once they are done, docker rm -f 0123456789ab removes them; or choose another --stack",
+                s.stack
+            )),
+            "{args:?}: {}",
+            text(&o)
+        );
+    }
+    assert_eq!(s.left("containers"), ["0123456789abcdef", "c1"]);
 }
 
 #[test]
@@ -789,7 +1020,7 @@ fn another_checkout_of_the_project() {
     let second = s.env.root.join("rp2");
     make_project(&second);
     let second = second.canonicalize().unwrap();
-    s.running(&root);
+    s.running_as("shared", &root);
     s.put("log", BOOTED);
     let shared = [("FPKG_SERVER_STACK", "shared")];
 
@@ -803,23 +1034,50 @@ fn another_checkout_of_the_project() {
         text(&o)
     );
     assert!(!stderr(&o).contains("server down"), "{}", text(&o));
-    for (args, what) in [
-        (vec!["server", "down"], "remove it"),
-        (vec!["server", "down", "--volumes"], "remove it"),
-        (vec!["server", "console", "status"], "type into it"),
+    for (args, command, what) in [
+        (
+            vec!["server", "down"],
+            "down",
+            "remove its containers and network",
+        ),
+        (
+            vec!["server", "console", "status"],
+            "console",
+            "type into it",
+        ),
     ] {
         let o = code(s.fpkg_at(&second, &args, &shared), 2);
         assert!(
             stderr(&o).contains(&format!(
-                "the stack shared runs {}, not this project ({}): pass --stack shared to {what} anyway",
-                root.display(),
-                second.display()
+                "the stack shared runs {r}, not this project ({}): run fpkg server {command} in {r}, or pass --stack shared to {what} anyway",
+                second.display(),
+                r = root.display(),
             )),
             "{args:?}: {}",
             text(&o)
         );
     }
+    let refusal = format!(
+        "the volumes of the stack shared (fpkg-rp_data fpkg-rp_sqlite) were created for {r}, not this project ({}), and fpkg server removes volumes only in the checkout they were created for: run fpkg server down --volumes --stack shared in {r}; if that checkout is gone, docker volume rm fpkg-rp_data fpkg-rp_sqlite removes them, and what they hold is lost",
+        second.display(),
+        r = root.display(),
+    );
+    for (args, vars) in [
+        (vec!["server", "down", "--volumes"], &shared[..]),
+        (
+            vec!["server", "down", "--volumes", "--stack", "shared"],
+            &[][..],
+        ),
+    ] {
+        let o = code(s.fpkg_at(&second, &args, vars), 2);
+        assert!(
+            stderr(&o).contains(&refusal) && !stderr(&o).contains("pass --stack"),
+            "{args:?}: {}",
+            text(&o)
+        );
+    }
     assert_eq!(s.left("containers"), ["c1"]);
+    assert_eq!(s.left("volumes"), ["fpkg-rp_data", "fpkg-rp_sqlite"]);
     let o = ok(s.fpkg_at(&second, &["server", "errors"], &shared));
     assert!(
         stderr(&o).contains(&format!(
@@ -832,9 +1090,17 @@ fn another_checkout_of_the_project() {
     );
     let outside = s.env.root.join("outside");
     std::fs::create_dir_all(&outside).unwrap();
-    code(s.fpkg_at(&outside, &["server", "down"], &shared), 2);
+    let o = code(s.fpkg_at(&outside, &["server", "down"], &shared), 2);
+    assert!(
+        stderr(&o).contains("and there is no project here: run fpkg server down in"),
+        "{}",
+        text(&o)
+    );
     ok(s.fpkg_at(&second, &["server", "down", "--stack", "shared"], &[]));
-    assert!(s.left("containers").is_empty());
+    assert!(s.left("containers").is_empty() && s.left("networks").is_empty());
+    assert_eq!(s.left("volumes"), ["fpkg-rp_data", "fpkg-rp_sqlite"]);
+    ok(s.fpkg_at(&root, &["server", "down", "--volumes"], &shared));
+    assert!(s.left("volumes").is_empty());
 }
 
 #[test]
@@ -845,8 +1111,10 @@ fn volumes_fpkg_did_not_create_stay() {
     s.volume("fpkg-rp_sqlite", None);
     let o = code(s.fpkg(&["server", "down", "--volumes"]), 2);
     assert!(
-        stderr(&o).contains("did not create the volumes of the stack fpkg-rp-")
-            && stderr(&o).contains("docker volume rm fpkg-rp_data fpkg-rp_sqlite removes them"),
+        stderr(&o).contains(&format!(
+            "fpkg server did not create the volumes of the stack {} (fpkg-rp_data fpkg-rp_sqlite), so it leaves them: docker volume rm fpkg-rp_data fpkg-rp_sqlite removes them, and what they hold is lost",
+            s.stack
+        )),
         "{}",
         text(&o)
     );
@@ -856,7 +1124,9 @@ fn volumes_fpkg_did_not_create_stay() {
     let err = stderr(&o);
     assert!(
         err.contains("has volumes that fpkg server did not create")
-            && err.contains("docker volume rm fpkg-rp_data fpkg-rp_sqlite")
+            && err.contains(
+                "docker volume rm fpkg-rp_data fpkg-rp_sqlite, and what they hold is lost"
+            )
             && err.contains("choose another --stack"),
         "{err}"
     );
@@ -879,18 +1149,25 @@ fn volumes_fpkg_did_not_create_stay() {
 
     s.running(&root);
     s.volume("fpkg-rp_hand", None);
+    s.volume_in("another-stack", "another-stack_data", Some(&root));
     let o = ok(s.fpkg(&["server", "down", "--volumes"]));
     assert!(
         stderr(&o).contains("(1 container, 1 network, 2 volumes)")
-            && stderr(&o).contains("left the volumes fpkg server did not create: fpkg-rp_hand"),
+            && stderr(&o).contains(
+                "left the volumes fpkg server did not create: fpkg-rp_hand (docker volume rm fpkg-rp_hand removes them, and what they hold is lost)"
+            ),
         "{}",
         text(&o)
     );
-    assert_eq!(s.left("volumes"), ["fpkg-rp_hand"]);
+    assert_eq!(
+        s.left("volumes"),
+        ["another-stack_data", "fpkg-rp_hand"],
+        "only the volumes of the stack"
+    );
 
     std::fs::remove_file(s.fake.join("volumes/fpkg-rp_hand.json")).unwrap();
     let other = s.env.root.join("elsewhere");
-    s.volume("fpkg-rp_data", Some(&other));
+    s.volume_in("fpkg-rp", "fpkg-rp_data", Some(&other));
     let o = code(s.fpkg(&["server", "up", "--stack", "fpkg-rp"]), 2);
     assert!(
         stderr(&o).contains(&format!(
@@ -900,9 +1177,20 @@ fn volumes_fpkg_did_not_create_stay() {
         "{}",
         text(&o)
     );
-    code(s.fpkg(&["server", "down", "--volumes"]), 2);
-    ok(s.fpkg(&["server", "down", "--volumes", "--stack", "fpkg-rp"]));
-    assert!(s.left("volumes").is_empty());
+    let o = code(
+        s.fpkg(&["server", "down", "--volumes", "--stack", "fpkg-rp"]),
+        2,
+    );
+    assert!(
+        stderr(&o).contains(&format!(
+            "were created for {o}, not this project ({}), and fpkg server removes volumes only in the checkout they were created for: run fpkg server down --volumes --stack fpkg-rp in {o}; if that checkout is gone",
+            root.display(),
+            o = other.display()
+        )),
+        "{}",
+        text(&o)
+    );
+    assert_eq!(s.left("volumes"), ["another-stack_data", "fpkg-rp_data"]);
 }
 
 #[test]
@@ -990,7 +1278,7 @@ fn the_port_of_a_stack() {
     );
     s.put_json(
         "containers/c1.json",
-        &container("c1", Some(&root), true, 27200),
+        &container(&s.stack, "c1", Some(&root), true, 27200),
     );
     let o = ok(s.fpkg(&["server", "up"]));
     assert!(
@@ -1107,6 +1395,19 @@ fn config_prints_what_compose_resolves() {
     let call = s.compose_calls().pop().unwrap();
     assert!(call.ends_with(" -f - --profile postgres config"), "{call}");
     assert!(s.left("containers").is_empty(), "config starts nothing");
+
+    s.put(
+        "ports",
+        "flux-agent\tflux-agent-flux-1\t0.0.0.0:27115->27015/udp\n",
+    );
+    let o = ok(s.fpkg(&["server", "config", "--port", "27115"]));
+    assert!(
+        stderr(&o).contains(
+            "warning: port 27115 is published by the stack flux-agent (container flux-agent-flux-1): choose another --port; up would stop there, and this shows the stack on port 27115"
+        ),
+        "{}",
+        text(&o)
+    );
 }
 
 #[test]
@@ -1128,7 +1429,7 @@ fn reading_commands_need_a_stack_that_is_up() {
     let root = s.root();
     s.put_json(
         "containers/c1.json",
-        &container("c1", Some(&root), false, 27115),
+        &container(&s.stack, "c1", Some(&root), false, 27115),
     );
     let o = code(s.fpkg(&["server", "console", "status"]), 1);
     assert!(stderr(&o).contains("is not running"), "{}", text(&o));
@@ -1251,7 +1552,7 @@ fn projects_and_places() {
     assert!(stderr(&o).contains("--stack"), "{}", text(&o));
     s.running(&s.root());
     s.put("log", BOOTED);
-    ok(s.fpkg_at(&outside, &["server", "errors", "--stack", "fpkg-rp"], &[]));
+    ok(s.fpkg_at(&outside, &["server", "errors", "--stack", &s.stack], &[]));
     let project = s.project.display().to_string();
     ok(s.fpkg_at(&outside, &["--project", &project, "server", "errors"], &[]));
 
@@ -1280,16 +1581,24 @@ fn list() {
     let o = ok(s.fpkg(&["server", "list"]));
     assert!(stderr(&o).contains("no stacks started by fpkg server"));
     s.running(&root);
+    s.put_json(
+        "containers/x1.json",
+        &container("by-hand", "x1", None, true, 27015),
+    );
     let o = ok(s.fpkg(&["server", "list"]));
     assert_eq!(
         stdout(&o),
         format!(
-            "STACK    STATE    PORT   DB      PROJECT\nfpkg-rp  running  27115  sqlite  {}\n",
-            root.display()
+            "{:<w$}  STATE    PORT   DB      PROJECT\n{:<w$}  running  27115  sqlite  {}\n",
+            "STACK",
+            s.stack,
+            root.display(),
+            w = s.stack.len()
         )
     );
     let j = json(&ok(s.fpkg(&["--json", "server", "list"])));
-    assert_eq!(j[0]["stack"], "fpkg-rp");
+    assert_eq!(j[0]["stack"], s.stack.as_str());
+    assert_eq!(j.as_array().unwrap().len(), 1);
 }
 
 /// The real `docker compose config` on a checkout whose `.env` names a profile: what fpkg

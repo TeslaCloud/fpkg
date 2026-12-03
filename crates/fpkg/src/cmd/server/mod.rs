@@ -29,7 +29,7 @@ use fpkg_core::project::{self, Marker, PACKAGES_DIR, Project, ProjectError};
 use fpkg_core::spec::Env;
 use serde_json::{Value, json};
 
-use super::{Ctx, exit, exit_silent};
+use super::{Ctx, Exit, exit, exit_silent};
 use crate::output::table;
 use crate::{Database, EXIT_FAILURE, EXIT_HUMAN, ServerCmd, ServerStack, ServerStart};
 
@@ -382,25 +382,32 @@ fn read_target(ctx: &Ctx, flag: &ServerStack) -> Result<(Target, Stack)> {
     Ok((t, stack))
 }
 
-/// Refuses to act on a stack of another checkout unless `--stack` named it.
-fn guard_checkout(t: &Target, root: &Path, what: &str) -> Result<()> {
+/// Refuses to act on a stack of another checkout unless `--stack` named it. `command` is
+/// the command to run in that checkout instead, and `what` what `--stack` does here.
+fn guard_checkout(t: &Target, root: &Path, command: &str, what: &str) -> Result<()> {
     let here = t.project.as_ref().map(|p| p.root.as_path());
     if t.explicit || here == Some(root) {
         return Ok(());
     }
-    let place = match here {
-        Some(h) => format!("not this project ({})", h.display()),
-        None => "and there is no project here".to_string(),
-    };
     Err(exit(
         EXIT_HUMAN,
         format!(
-            "the stack {} runs {}, {place}: pass --stack {} to {what} anyway",
+            "the stack {} runs {}, {}: run fpkg server {command} in {}, or pass --stack {} to {what} anyway",
             t.name,
+            root.display(),
+            place(here),
             root.display(),
             t.name
         ),
     ))
+}
+
+/// `not this project (<dir>)`, or `and there is no project here`.
+fn place(here: Option<&Path>) -> String {
+    match here {
+        Some(h) => format!("not this project ({})", h.display()),
+        None => "and there is no project here".to_string(),
+    }
 }
 
 /// The project, which has to be a gamemode.
@@ -824,14 +831,16 @@ struct Plan {
 }
 
 impl Plan {
-    fn new(ctx: &Ctx, start: &ServerStart) -> Result<Plan> {
+    /// The plan of `up` and `check`, or with `show` of `config`, which starts nothing and
+    /// so only warns of a port it could not start the stack on.
+    fn new(ctx: &Ctx, start: &ServerStart, show: bool) -> Result<Plan> {
         let project = gamemode_project(ctx)?;
         let config = ctx.config(Some(&project))?;
         let settings = Settings::resolve(start, ctx.env_flag, &config, &project)?;
         let flux = flux_checkout(Some(&project), start.flux.as_deref())?;
         let mounts = package_mounts(&project)?;
         let stack = Stack::of(ctx, &settings.stack)?;
-        let port = choose_port(ctx, &settings, &stack)?;
+        let port = choose_port(ctx, &settings, &stack, show)?;
         let env = compose_env(&project.id, &project.root, &settings, port);
         let model = Compose {
             stack: &settings.stack,
@@ -888,12 +897,22 @@ impl Plan {
 /// The port of the stack: the one set, which no other stack may publish, else the one the
 /// stack had, else the first from `DEFAULT_PORT` that no running container publishes, so
 /// that stacks with default settings run side by side.
-fn choose_port(ctx: &Ctx, settings: &Settings, stack: &Stack) -> Result<u16> {
+/// With `show`, a port the stack cannot have is a warning, and the port it names is used.
+fn choose_port(ctx: &Ctx, settings: &Settings, stack: &Stack, show: bool) -> Result<u16> {
     let published = docker::published_ports(ctx)?;
     let previous = stack
         .server()
         .and_then(|s| s.container.as_ref()?.port.as_deref()?.parse::<u16>().ok());
-    pick_port(&settings.stack, settings.port, previous, &published)
+    match pick_port(&settings.stack, settings.port, previous, &published) {
+        Err(e) if show => {
+            let port = settings.port.or(previous).unwrap_or(DEFAULT_PORT);
+            ctx.out.warn(&format!(
+                "{e}; up would stop there, and this shows the stack on port {port}"
+            ));
+            Ok(port)
+        }
+        chosen => chosen,
+    }
 }
 
 /// `choose_port` from what Docker said.
@@ -948,7 +967,7 @@ fn holder(p: &Published) -> String {
 /// checkout, which `up` would take over.
 fn claim(name: &str, root: &Path, stack: &Stack) -> Result<()> {
     match stack.owner() {
-        Owner::Other => return Err(not_ours(name)),
+        Owner::Other => return Err(not_ours(name, stack)),
         Owner::Fpkg(other) if other != root => {
             return Err(exit(
                 EXIT_HUMAN,
@@ -995,12 +1014,27 @@ fn names(resources: &[&Resource]) -> String {
         .join(" ")
 }
 
-/// The error for a stack that fpkg did not start, which may be someone else's.
-fn not_ours(stack: &str) -> anyhow::Error {
+/// The error for a stack that fpkg did not start, which may be someone else's, or that
+/// holds containers `docker compose run` made without fpkg.
+fn not_ours(name: &str, stack: &Stack) -> anyhow::Error {
+    let one_offs = stack.stray_one_offs();
+    if !one_offs.is_empty() {
+        let ids: Vec<&str> = one_offs
+            .iter()
+            .map(|c| c.id.get(..12).unwrap_or(&c.id))
+            .collect();
+        let ids = ids.join(" ");
+        return exit(
+            EXIT_HUMAN,
+            format!(
+                "the stack {name} has containers that docker compose run made without fpkg server ({ids}), which leaves them as they are: once they are done, docker rm -f {ids} removes them; or choose another --stack"
+            ),
+        );
+    }
     exit(
         EXIT_HUMAN,
         format!(
-            "the stack {stack} was not started by fpkg server, which leaves it as it is: choose another --stack. Only if the stack is yours and you no longer need it, docker compose -p {stack} down removes it"
+            "the stack {name} was not started by fpkg server, which leaves it as it is: choose another --stack. Only if the stack is yours and you no longer need it, docker compose -p {name} down removes it"
         ),
     )
 }
@@ -1127,21 +1161,28 @@ pub fn inputs_hash(build: &docker::BuildModel) -> String {
 }
 
 /// `fpkg server up` and `fpkg server check` (which removes what it started afterwards).
+/// Ctrl+C or SIGTERM ends the step under way: before the stack starts nothing more
+/// happens, during the wait `up` leaves the stack as it is and `check` removes it, and the
+/// exit code is 130.
 fn up(ctx: &Ctx, start: &ServerStart, check: bool) -> Result<()> {
-    let plan = Plan::new(ctx, start)?;
+    let plan = Plan::new(ctx, start, false)?;
     let name = &plan.settings.stack;
-    claim(name, &plan.project.root, &plan.stack)?;
-    if check {
-        signals::catch();
-    }
+    let root = &plan.project.root;
+    claim(name, root, &plan.stack)?;
+    signals::catch();
     let prepared = prepare_images(ctx, &plan);
     if signals::interrupted() {
         return Err(exit_silent(EXIT_INTERRUPTED));
     }
     prepared?;
+    let stack = Stack::of(ctx, name)?;
+    claim(name, root, &stack).map_err(|e| changed_meanwhile(name, e))?;
     create_mount_points(&plan.project)?;
-    if !plan.stack.is_empty() {
-        remove(ctx, &plan.stack, &[], true)?;
+    if !stack.is_empty() {
+        remove(ctx, name, &stack, &[])?;
+    }
+    if signals::interrupted() {
+        return Err(exit_silent(EXIT_INTERRUPTED));
     }
     ctx.out.status(
         "Starting",
@@ -1166,7 +1207,7 @@ fn up(ctx: &Ctx, start: &ServerStart, check: bool) -> Result<()> {
         }
     };
     if check {
-        clean_up(ctx, name, &plan.project.root, started.ok().as_ref())?;
+        clean_up(ctx, name, root, started.ok().as_ref())?;
     }
     if signals::interrupted() {
         return Err(exit_silent(EXIT_INTERRUPTED));
@@ -1174,10 +1215,26 @@ fn up(ctx: &Ctx, start: &ServerStart, check: bool) -> Result<()> {
     status(result?)
 }
 
-/// What `check` does at the end: removes the containers and networks its `up` created,
-/// once Docker still says that they are fpkg's for this project.
+/// `claim`'s error for a stack that changed between the first look and the start.
+fn changed_meanwhile(name: &str, e: anyhow::Error) -> anyhow::Error {
+    match e.downcast::<Exit>() {
+        Ok(x) => exit(
+            x.code,
+            format!(
+                "the stack {name} changed while fpkg got ready to start it: {}",
+                x.message.unwrap_or_default()
+            ),
+        ),
+        Err(e) => e,
+    }
+}
+
+/// What `check` does at the end: removes the containers and networks that the listing of
+/// `started`, taken right after its `compose up`, holds, once Docker still says that they
+/// are fpkg's for this project. Without that listing (it failed), it removes what the
+/// current listing holds, after the same check.
 fn clean_up(ctx: &Ctx, name: &str, root: &Path, started: Option<&Stack>) -> Result<()> {
-    let left = Stack::of(ctx, name)?;
+    let left = Stack::of(ctx, name).map_err(|e| unfinished(name, false, e))?;
     match left.owner() {
         Owner::Nobody => return Ok(()),
         Owner::Fpkg(r) if r == root => {}
@@ -1199,7 +1256,7 @@ fn clean_up(ctx: &Ctx, name: &str, root: &Path, started: Option<&Stack>) -> Resu
         networks: ours(&left.networks, started.map(|s| s.networks.as_slice())),
         volumes: Vec::new(),
     };
-    let (containers, networks, _) = remove(ctx, &only, &[], !signals::interrupted())?;
+    let (containers, networks, _) = remove(ctx, name, &only, &[])?;
     if containers + networks > 0 {
         ctx.out.status(
             "Removed",
@@ -1213,51 +1270,85 @@ fn clean_up(ctx: &Ctx, name: &str, root: &Path, started: Option<&Stack>) -> Resu
     Ok(())
 }
 
-/// Removes the containers of `stack` (stopping the server first, as it depends on the
-/// databases, unless `!graceful`), its networks and the volumes `volumes`.
+/// Removes the containers of `stack`, its networks and the volumes `volumes`. It stops the
+/// servers first, then the databases they depend on; Ctrl+C or SIGTERM ends that stop, and
+/// the removal goes on with `rm -f`. The docker calls run in a
+/// process group of their own, so that a Ctrl+C typed in the terminal does not end them.
+/// Removing a container removes its anonymous volumes, never a named one. A removal that
+/// fails names the command that finishes it.
 fn remove(
     ctx: &Ctx,
+    name: &str,
     stack: &Stack,
     volumes: &[&Resource],
-    graceful: bool,
 ) -> Result<(usize, usize, usize)> {
-    if graceful {
-        let (servers, others): (Vec<&Resource>, Vec<&Resource>) = stack
-            .containers
+    let fail = |e: anyhow::Error| unfinished(name, !volumes.is_empty(), e);
+    let (servers, others): (Vec<&Resource>, Vec<&Resource>) = stack
+        .containers
+        .iter()
+        .partition(|c| c.service() == Some(SERVICE));
+    for group in [servers, others] {
+        if signals::interrupted() {
+            break;
+        }
+        let running: Vec<String> = group
             .iter()
-            .partition(|c| c.service() == Some(SERVICE));
-        for group in [servers, others] {
-            let running: Vec<String> = group
-                .iter()
-                .filter(|c| c.container.as_ref().is_some_and(|s| s.running))
-                .map(|c| c.id.clone())
-                .collect();
-            if !running.is_empty() {
-                let mut args = vec!["stop".to_string()];
-                args.extend(running);
-                run_quietly(ctx, &args)?;
+            .filter(|c| c.container.as_ref().is_some_and(|s| s.running))
+            .map(|c| c.id.clone())
+            .collect();
+        if running.is_empty() {
+            continue;
+        }
+        let mut args = vec!["stop".to_string()];
+        args.extend(running);
+        match docker::run_unless_interrupted(ctx, &args, REMOVAL).map_err(fail)? {
+            None => break,
+            Some(out) if !out.status.success() && !signals::interrupted() => {
+                return Err(fail(docker::failed(&docker::what(&args), &out)));
             }
+            Some(_) => {}
         }
     }
     if !stack.containers.is_empty() {
-        let mut args = vec!["rm".to_string(), "-f".into()];
-        if !volumes.is_empty() {
-            args.push("-v".into());
-        }
+        let mut args = vec!["rm".to_string(), "-f".into(), "-v".into()];
         args.extend(stack.containers.iter().map(|c| c.id.clone()));
-        run_quietly(ctx, &args)?;
+        run_quietly(ctx, &args).map_err(fail)?;
     }
     if !stack.networks.is_empty() {
         let mut args = vec!["network".to_string(), "rm".into()];
         args.extend(stack.networks.iter().map(|n| n.id.clone()));
-        run_quietly(ctx, &args)?;
+        run_quietly(ctx, &args).map_err(fail)?;
     }
     if !volumes.is_empty() {
         let mut args = vec!["volume".to_string(), "rm".into()];
         args.extend(volumes.iter().map(|v| v.id.clone()));
-        run_quietly(ctx, &args)?;
+        run_quietly(ctx, &args).map_err(fail)?;
     }
     Ok((stack.containers.len(), stack.networks.len(), volumes.len()))
+}
+
+/// The error of a removal of the stack `name` that did not finish, with the command that
+/// finishes it, and exit 130 when Ctrl+C or SIGTERM has come.
+fn unfinished(name: &str, volumes: bool, e: anyhow::Error) -> anyhow::Error {
+    let text = format!("{e:#}");
+    let meanwhile = if text.to_ascii_lowercase().contains("no such") {
+        format!(" Something else removed part of the stack {name} meanwhile.")
+    } else {
+        String::new()
+    };
+    let finish = if volumes {
+        format!(
+            "fpkg server down --stack {name} --volumes finishes the removal, and what its volumes hold is lost"
+        )
+    } else {
+        format!("fpkg server down --stack {name} finishes the removal")
+    };
+    let code = if signals::interrupted() {
+        EXIT_INTERRUPTED
+    } else {
+        EXIT_FAILURE
+    };
+    exit(code, format!("{text}.{meanwhile} {finish}"))
 }
 
 /// Runs `docker` with `args`, keeping its standard output (the ids it names) to itself.
@@ -1272,7 +1363,7 @@ fn run_quietly(ctx: &Ctx, args: &[String]) -> Result<()> {
 /// `fpkg server config`: the configuration Compose resolves for the stack, on standard
 /// output.
 fn config(ctx: &Ctx, start: &ServerStart) -> Result<()> {
-    let plan = Plan::new(ctx, start)?;
+    let plan = Plan::new(ctx, start, true)?;
     let mut args = Vec::new();
     if plan.settings.db != Database::Sqlite {
         args.push("--profile".to_string());
@@ -1514,8 +1605,8 @@ fn console(ctx: &Ctx, t: &Target, idle: f64, words: &[String]) -> Result<()> {
     let command = console_command(words)?;
     let stack = Stack::of(ctx, &t.name)?;
     match stack.owner() {
-        Owner::Other => return Err(not_ours(&t.name)),
-        Owner::Fpkg(root) => guard_checkout(t, &root, "type into it")?,
+        Owner::Other => return Err(not_ours(&t.name, &stack)),
+        Owner::Fpkg(root) => guard_checkout(t, &root, "console", "type into it")?,
         Owner::Nobody => {}
     }
     let server = server_of(&t.name, &stack)?;
@@ -1613,24 +1704,40 @@ fn down(ctx: &Ctx, t: &Target, volumes: bool) -> Result<()> {
     }
     let stack = Stack::of(ctx, name)?;
     let owner = stack.owner();
-    match &owner {
-        Owner::Other => return Err(not_ours(name)),
-        Owner::Fpkg(root) => guard_checkout(t, root, "remove it")?,
-        Owner::Nobody => {}
+    if owner == Owner::Other {
+        return Err(not_ours(name, &stack));
     }
+    let here = t.project.as_ref().map(|p| p.root.as_path());
     let ours = stack.fpkg_volumes();
     let foreign = stack.foreign_volumes();
     let doomed: Vec<&Resource> = if volumes {
-        let roots: BTreeSet<PathBuf> = ours.iter().filter_map(|v| v.project()).collect();
-        for root in &roots {
-            guard_checkout(t, root, "remove its volumes")?;
+        let elsewhere: Vec<&Resource> = ours
+            .iter()
+            .filter(|v| v.project().as_deref() != here)
+            .copied()
+            .collect();
+        if let Some(root) = elsewhere.iter().find_map(|v| v.project()) {
+            let theirs: Vec<&Resource> = elsewhere
+                .iter()
+                .filter(|v| v.project().as_ref() == Some(&root))
+                .copied()
+                .collect();
+            let listed = names(&theirs);
+            return Err(exit(
+                EXIT_HUMAN,
+                format!(
+                    "the volumes of the stack {name} ({listed}) were created for {r}, {}, and fpkg server removes volumes only in the checkout they were created for: run fpkg server down --volumes --stack {name} in {r}; if that checkout is gone, docker volume rm {listed} removes them, and what they hold is lost",
+                    place(here),
+                    r = root.display(),
+                ),
+            ));
         }
         if owner == Owner::Nobody && ours.is_empty() && !foreign.is_empty() {
             let foreign = names(&foreign);
             return Err(exit(
                 EXIT_HUMAN,
                 format!(
-                    "fpkg server did not create the volumes of the stack {name} ({foreign}), so it leaves them: docker volume rm {foreign} removes them"
+                    "fpkg server did not create the volumes of the stack {name} ({foreign}), so it leaves them: docker volume rm {foreign} removes them, and what they hold is lost"
                 ),
             ));
         }
@@ -1638,12 +1745,16 @@ fn down(ctx: &Ctx, t: &Target, volumes: bool) -> Result<()> {
     } else {
         Vec::new()
     };
+    if let Owner::Fpkg(root) = &owner {
+        guard_checkout(t, root, "down", "remove its containers and network")?;
+    }
+    signals::catch();
     let only = Stack {
         containers: stack.containers.clone(),
         networks: stack.networks.clone(),
         volumes: Vec::new(),
     };
-    let (containers, networks, removed) = remove(ctx, &only, &doomed, true)?;
+    let (containers, networks, removed) = remove(ctx, name, &only, &doomed)?;
     if containers + networks + removed == 0 {
         ctx.out
             .note(&format!("the stack {name} has nothing to remove"));
@@ -1658,8 +1769,11 @@ fn down(ctx: &Ctx, t: &Target, volumes: bool) -> Result<()> {
     if volumes && !foreign.is_empty() {
         let foreign = names(&foreign);
         ctx.out.warn(&format!(
-            "left the volumes fpkg server did not create: {foreign} (docker volume rm {foreign} removes them)"
+            "left the volumes fpkg server did not create: {foreign} (docker volume rm {foreign} removes them, and what they hold is lost)"
         ));
+    }
+    if signals::interrupted() {
+        return Err(exit_silent(EXIT_INTERRUPTED));
     }
     Ok(())
 }

@@ -378,13 +378,15 @@ pub enum ServerCmd {
         command: Vec<String>,
     },
     /// Start the stack afresh, wait and report as up does, then remove the
-    /// stack (its volumes stay). Ctrl+C or SIGTERM removes it as well
+    /// stack (its volumes stay). Ctrl+C or SIGTERM removes it as well, and
+    /// exits 130
     Check {
         #[command(flatten)]
         start: ServerStart,
     },
     /// Print the Compose configuration that up would start the stack with
-    /// (docker compose config), without starting it
+    /// (docker compose config), without starting it; a port up would refuse
+    /// is a warning
     Config {
         #[command(flatten)]
         start: ServerStart,
@@ -393,8 +395,9 @@ pub enum ServerCmd {
     Down {
         #[command(flatten)]
         stack: ServerStack,
-        /// Also remove the volumes fpkg created for it: the databases and
-        /// everything else the server keeps
+        /// Also delete the volumes fpkg created for it from this checkout: the
+        /// databases and everything else the server keeps, and what they hold
+        /// is lost
         #[arg(long)]
         volumes: bool,
     },
