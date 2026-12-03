@@ -756,8 +756,9 @@ fail.
   this project's (the named volumes stay), with the exit code of `up`. They are removed when
   `docker compose up` fails as well. When that listing failed, `check` removes what the stack
   holds at the end, after the same check.
-- `down [--volumes]` stops the server, then the database containers, and removes them and the
-  network of the stack; `--volumes` also deletes the volumes fpkg created for it from this
+- `down [--volumes]` stops the server, then the database containers, and removes them with
+  their anonymous volumes, and the network of the stack; the named volumes, which hold the
+  databases, stay. `--volumes` also deletes the volumes fpkg created for the stack from this
   checkout, and what they hold is lost: the databases, the server's data and the Workshop
   downloads. It leaves volumes that lack its label, with a warning, and refuses (exit 2) a
   stack that has only such volumes, or volumes created for another project directory.
@@ -765,16 +766,24 @@ fail.
   the words after the options: `--no-cache-filter lua_shared` downloads the newest build of
   Flux's `lua_shared.so`).
 
-Ctrl+C or SIGTERM during `up`, `check` or `down` ends the step under way and exits 130. Before
-the stack starts, nothing more happens (an image build stops, nothing starts). During the start
-or the wait, `up` leaves the stack as it is and `check` removes it. A removal goes on: the
-docker commands of a removal run in a process group of their own, so a Ctrl+C typed in the
-terminal does not end them, and a stop that the signal cut short is followed by `docker rm -f`.
-Another signal at least a second after the first ends fpkg at once and leaves what it had not
-removed yet; one that comes sooner counts as the same signal, since `timeout` and a terminal
-send it to fpkg and to the processes of its group together. A removal that fails names the
-`fpkg server down --stack <name>` that finishes it, which also removes what a second signal
-left. On Windows Ctrl+C ends fpkg as any program.
+Ctrl+C or SIGTERM during `up`, `check` or `down` ends the step under way and exits 130, and a
+line on standard error says what fpkg finishes before it exits. `up` and `check` leave the
+stack as it was when the signal comes before they begin to remove what is left of it (an image
+build stops, nothing starts); once that removal has begun, they finish it, say what they
+removed, and start nothing. During the start or the wait, `up` leaves the stack as it is and
+`check` removes it. A removal goes on: its docker commands run in a process group of their own,
+so a Ctrl+C typed in the terminal does not end them, and a stop that the signal cut short is
+followed by `docker rm -f`. The volumes are the exception: after a signal, `down --volumes`
+removes the containers and the network, deletes no volume, and names the volumes it left and
+the `fpkg server down --volumes` that deletes them. The other docker commands (those that read
+what Docker has, the build, the start and the log) stay in the process group of fpkg, so that a
+Ctrl+C or a signal to the group ends them as well. Another signal at least a second after the
+first ends fpkg at once, with a line that names `fpkg server down`: the docker command of the
+removal under way still completes, and what would have come after it is left. One that comes
+sooner counts as the same signal, since `timeout` and a terminal send it to fpkg and to the
+processes of its group together. A removal that fails names the `fpkg server down` that
+finishes it, with `--stack <name>` when the command was given `--stack`. On Windows Ctrl+C ends
+fpkg as any program.
 
 Exit codes: `up`, `check`, `wait` and `errors` exit 1 when the log has a Lua error or a
 lua_shared warning, or the server did not boot; any command exits 1 when the stack is not up,
@@ -804,8 +813,7 @@ is an error of `fpkg server` alone, exit 2):
 | The flux checkout | `--flux` | | where `packages/flux` resolves |
 
 The project gives the gamemode and the directory that are mounted (passed to Compose as
-`FLUX_PROJECT` and `FLUX_PROJECT_PATH`, and as `FLUX_SCHEMA` and `FLUX_SCHEMA_PATH` for a
-checkout of flux-ce that reads those). fpkg sets these variables of the compose file and
+`FLUX_PROJECT` and `FLUX_PROJECT_PATH`). fpkg sets these variables of the compose file and
 `FLUX_PORT`, `FLUX_ENV`, `FLUX_MAP` and `FLUX_WORKSHOP_COLLECTION` itself, and takes the ones a
 setting leaves unset out of the environment of Compose, so that the checkout's `.env` file and
 the defaults of the compose file apply rather than whatever the shell has. It sets
@@ -818,13 +826,13 @@ environment for what is one machine's or one agent's (`stack`, `port`).
 **From the flux-server script.** fpkg reads none of the script's variables, and warns of each
 that is set, with what takes its place: `FLUX_SERVER_PROJECT` is `--stack` (or
 `FPKG_SERVER_STACK`), `FLUX_PORT` is `--port`, `FLUX_MAP` is `--map`, `FLUX_ENV` is `fpkg
---env`, `FLUX_WORKSHOP_COLLECTION` is `--workshop-collection` (each also as `FPKG_SERVER_<KEY>`),
-`FLUX_CE` is `--flux` or `fpkg link`, and `FLUX_PROJECT`, `FLUX_PROJECT_PATH`, `FLUX_SCHEMA`
-and `FLUX_SCHEMA_PATH` are the project (`--project`). While `FLUX_SERVER_PROJECT` is set,
-`down` refuses to run without `--stack`, since the stack the variable names is not the one
-`down` would remove. The script's stacks lack fpkg's labels, so fpkg leaves them, and their
-volumes, as they are: `docker compose -p <name> down` removes such a stack of your own, and
-`docker volume rm` deletes its volumes, and what they hold is lost.
+--env`, `FLUX_WORKSHOP_COLLECTION` is `--workshop-collection` (each also as
+`FPKG_SERVER_<KEY>`), `FLUX_CE` is `--flux` or `fpkg link`, and `FLUX_PROJECT` and
+`FLUX_PROJECT_PATH` are the project (`--project`). While `FLUX_SERVER_PROJECT` is set, `down`
+refuses to run without `--stack`, since the stack the variable names is not the one `down`
+would remove. The script's stacks lack fpkg's labels, so fpkg leaves them, and their volumes,
+as they are: `docker compose -p <name> down` removes such a stack of your own, and `docker
+volume rm` deletes its volumes, and what they hold is lost.
 
 ### Commands
 
