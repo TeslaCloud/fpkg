@@ -681,17 +681,36 @@ fn each_checkout_has_an_image_of_its_own() {
 }
 
 #[test]
-fn an_image_older_than_its_files() {
+fn the_files_an_image_is_built_from() {
     let t = tempfile::tempdir().unwrap();
-    let file = t.path().join("Dockerfile.dev");
-    std::fs::write(&file, "FROM x\n").unwrap();
-    let files = vec![t.path().join("missing"), file.clone()];
-    assert_eq!(
-        newer_than("2000-01-01T00:00:00Z", &files),
-        Some(file.clone())
-    );
-    assert_eq!(newer_than("2999-01-01T00:00:00.123456789Z", &files), None);
-    assert_eq!(newer_than("not a time", &files), None);
+    let checkout = |name: &str| {
+        let context = t.path().join(name);
+        std::fs::create_dir_all(context.join("docker/sqlite")).unwrap();
+        std::fs::write(context.join("Dockerfile.dev"), "FROM x\n").unwrap();
+        std::fs::write(context.join("docker/entrypoint.sh"), "#!/bin/sh\n").unwrap();
+        docker::BuildModel {
+            context,
+            dockerfile: "Dockerfile.dev".into(),
+        }
+    };
+    let a = checkout("a");
+    let b = checkout("b");
+    let hash = inputs_hash(&a);
+    assert_eq!(hash.len(), 64);
+    assert_eq!(inputs_hash(&b), hash, "the same files in another checkout");
+    std::fs::write(b.context.join("docker/sqlite/x.db"), "rows").unwrap();
+    assert_eq!(inputs_hash(&b), hash, "only the files directly in docker/");
+    std::fs::write(b.context.join("docker/entrypoint.sh"), "#!/bin/bash\n").unwrap();
+    assert_ne!(inputs_hash(&b), hash, "another entry point");
+    std::fs::write(b.context.join("docker/entrypoint.sh"), "#!/bin/sh\n").unwrap();
+    std::fs::rename(
+        b.context.join("docker/entrypoint.sh"),
+        b.context.join("docker/start.sh"),
+    )
+    .unwrap();
+    assert_ne!(inputs_hash(&b), hash, "a file of another name");
+    std::fs::remove_file(a.context.join("Dockerfile.dev")).unwrap();
+    assert_ne!(inputs_hash(&a), hash, "no Dockerfile");
 }
 
 #[test]
@@ -806,13 +825,17 @@ fn the_override_labels_everything_and_mounts_the_packages() {
         },
     ];
     let m = model();
+    let image = Image {
+        tag: "flux-dev:fpkg-12345678".into(),
+        inputs: "abc".into(),
+    };
     let text = override_file(&Overlay {
         gamemode: "hl2rp",
         root: Path::new("/src/hl2rp"),
         flux: Path::new("/src/flux-ce"),
         db: Database::Postgres,
         mounts: &mounts,
-        image: Some("flux-dev:fpkg-12345678"),
+        image: Some(&image),
         model: &m,
     });
     let label = "    labels:\n      dev.fluxpkg.project: \"/src/hl2rp\"\n";
@@ -834,14 +857,16 @@ fn the_override_labels_everything_and_mounts_the_packages() {
         "an external volume is not the stack's"
     );
     assert!(text.starts_with(
-        "services:\n  flux:\n    image: \"flux-dev:fpkg-12345678\"\n    build:\n      labels:\n        dev.fluxpkg.flux: \"/src/flux-ce\"\n    labels:\n      dev.fluxpkg.project: \"/src/hl2rp\"\n      dev.fluxpkg.flux: \"/src/flux-ce\"\n      dev.fluxpkg.db: \"postgres\"\n    volumes:\n      - sqlite:/home/steam/sqlite\n"
+        "services:\n  flux:\n    image: \"flux-dev:fpkg-12345678\"\n    build:\n      labels:\n        dev.fluxpkg.flux: \"/src/flux-ce\"\n        dev.fluxpkg.inputs: \"abc\"\n    labels:\n      dev.fluxpkg.project: \"/src/hl2rp\"\n      dev.fluxpkg.flux: \"/src/flux-ce\"\n      dev.fluxpkg.db: \"postgres\"\n    volumes:\n      - sqlite:/home/steam/sqlite\n"
     ), "{text}");
     assert!(text.contains(
         "      - type: bind\n        source: \"/src/$$HOME/\\\"quoted\\\" dir\"\n        target: \"/home/steam/flux_server/garrysmod/gamemodes/hl2rp/packages/odd\"\n"
     ), "{text}");
     assert!(
-        build_override("flux-dev:fpkg-1", Path::new("/src/flux-ce"))
-            .contains("    image: \"flux-dev:fpkg-1\"\n")
+        build_override(&image, Path::new("/src/flux-ce")).starts_with(
+            "services:\n  flux:\n    image: \"flux-dev:fpkg-12345678\"\n    build:\n      labels:\n        dev.fluxpkg.flux: \"/src/flux-ce\"\n        dev.fluxpkg.inputs: \"abc\"\n"
+        ),
+        "build labels the image as up does"
     );
 }
 

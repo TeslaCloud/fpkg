@@ -490,10 +490,10 @@ pub fn host_ports(ports: &str) -> BTreeSet<u16> {
     found
 }
 
-/// When the image `tag` was created, as Docker writes it, or `None` when there is no such
-/// image.
-pub fn image_created(ctx: &Ctx, tag: &str) -> Result<Option<String>> {
-    let args: Vec<String> = ["image", "inspect", "--format", "{{.Created}}", tag]
+/// What `docker image inspect --format <format>` prints for the image `tag`, or `None`
+/// when there is no such image.
+fn image_inspect(ctx: &Ctx, tag: &str, format: &str) -> Result<Option<String>> {
+    let args: Vec<String> = ["image", "inspect", "--format", format, tag]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -508,6 +508,24 @@ pub fn image_created(ctx: &Ctx, tag: &str) -> Result<Option<String>> {
         return Ok(None);
     }
     Err(failed("image inspect", &out))
+}
+
+/// The label `label` of the image `tag` (empty when the image does not have it), or `None`
+/// when there is no such image.
+pub fn image_label(ctx: &Ctx, tag: &str, label: &str) -> Result<Option<String>> {
+    let format = format!(
+        "{{{{index .Config.Labels {}}}}}",
+        serde_json::to_string(label)?
+    );
+    Ok(
+        image_inspect(ctx, tag, &format)?
+            .map(|v| if v == "<no value>" { String::new() } else { v }),
+    )
+}
+
+/// Whether there is an image `tag`.
+pub fn image_exists(ctx: &Ctx, tag: &str) -> Result<bool> {
+    Ok(image_inspect(ctx, tag, "{{.Id}}")?.is_some())
 }
 
 /// What fpkg needs to know of the configuration that Compose resolves from the compose

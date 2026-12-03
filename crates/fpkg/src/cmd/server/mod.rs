@@ -20,7 +20,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use clap::ValueEnum;
@@ -60,10 +60,13 @@ const BUILD_STACK: &str = "fpkg-build";
 
 /// The labels fpkg puts on what it creates: the project directory on every container,
 /// network and volume of a stack, the flux checkout and the database on the server
-/// container, and the flux checkout on the image it builds.
+/// container, and the flux checkout on the image it builds, with `LABEL_INPUTS`.
 pub const LABEL_PROJECT: &str = "dev.fluxpkg.project";
 pub const LABEL_FLUX: &str = "dev.fluxpkg.flux";
 pub const LABEL_DB: &str = "dev.fluxpkg.db";
+/// The label of the image fpkg builds for a checkout that holds the hash of the files it is
+/// built from (`inputs_hash`).
+pub const LABEL_INPUTS: &str = "dev.fluxpkg.inputs";
 /// The labels of Docker Compose that name the project and the service of a resource, and
 /// mark a container that `docker compose run` made.
 const COMPOSE_PROJECT: &str = "com.docker.compose.project";
@@ -544,7 +547,7 @@ pub struct Overlay<'a> {
     pub db: Database,
     pub mounts: &'a [Mount],
     /// The image the server runs, when fpkg builds one for the checkout.
-    pub image: Option<&'a str>,
+    pub image: Option<&'a Image>,
     /// The services, networks and volumes of the compose files, which all get the label.
     pub model: &'a ComposeModel,
 }
@@ -558,10 +561,7 @@ pub fn override_file(o: &Overlay) -> String {
     let flux = quoted(&o.flux.to_string_lossy());
     let mut s = String::from("services:\n  flux:\n");
     if let Some(image) = o.image {
-        s.push_str(&format!(
-            "    image: {}\n    build:\n      labels:\n        {LABEL_FLUX}: {flux}\n",
-            quoted(image)
-        ));
+        s.push_str(&image.section(o.flux));
     }
     s.push_str(&format!(
         "    labels:\n      {LABEL_PROJECT}: {root}\n      {LABEL_FLUX}: {flux}\n      {LABEL_DB}: {}\n",
@@ -605,13 +605,40 @@ pub fn override_file(o: &Overlay) -> String {
     s
 }
 
-/// The override of `fpkg server build`: the image of the checkout, labelled with it.
-pub fn build_override(image: &str, flux: &Path) -> String {
-    format!(
-        "services:\n  flux:\n    image: {}\n    build:\n      labels:\n        {LABEL_FLUX}: {}\n",
-        quoted(image),
-        quoted(&flux.to_string_lossy())
-    )
+/// The override of `fpkg server build`: the image of the checkout, with its labels.
+pub fn build_override(image: &Image, flux: &Path) -> String {
+    format!("services:\n  flux:\n{}", image.section(flux))
+}
+
+/// The image fpkg builds for a checkout, and the hash of the files it is built from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub tag: String,
+    pub inputs: String,
+}
+
+impl Image {
+    /// The image of the server of `model` for the checkout `flux`, when the compose file
+    /// builds it.
+    pub fn of(model: &ComposeModel, flux: &Path) -> Option<Image> {
+        let service = model.services.get(SERVICE)?;
+        let build = service.build.as_ref()?;
+        Some(Image {
+            tag: image_tag(service.image.as_deref(), flux),
+            inputs: inputs_hash(build),
+        })
+    }
+
+    /// The `image` and `build` keys of the server in an override: the tag, and the labels
+    /// with the checkout and the hash of the files the image is built from.
+    fn section(&self, flux: &Path) -> String {
+        format!(
+            "    image: {}\n    build:\n      labels:\n        {LABEL_FLUX}: {}\n        {LABEL_INPUTS}: {}\n",
+            quoted(&self.tag),
+            quoted(&flux.to_string_lossy()),
+            quoted(&self.inputs)
+        )
+    }
 }
 
 /// The image fpkg builds for the checkout `flux`: the repository of the image the compose
@@ -793,7 +820,7 @@ struct Plan {
     stack: Stack,
     port: u16,
     model: ComposeModel,
-    image: Option<String>,
+    image: Option<Image>,
 }
 
 impl Plan {
@@ -812,11 +839,7 @@ impl Plan {
             env: &env,
         }
         .model(ctx)?;
-        let image = model
-            .services
-            .get(SERVICE)
-            .filter(|s| s.build.is_some())
-            .map(|s| image_tag(s.image.as_deref(), &flux));
+        let image = Image::of(&model, &flux);
         Ok(Plan {
             project,
             settings,
@@ -856,7 +879,7 @@ impl Plan {
             flux: &self.flux,
             db: self.settings.db,
             mounts: &self.mounts,
-            image: self.image.as_deref(),
+            image: self.image.as_ref(),
             model: &self.model,
         })
     }
@@ -1020,16 +1043,17 @@ fn create_mount_points(project: &Project) -> Result<()> {
 
 /// Builds the image of the checkout when it has none, and pulls the images of the
 /// database that are missing, with their progress on standard error, before the stack
-/// starts and the time of the boot is counted. Warns when the image of the checkout is
-/// older than its Dockerfile or the files beside its entry point.
+/// starts and the time of the boot is counted. Warns when the image of the checkout was
+/// built from other versions of its Dockerfile or the files beside its entry point.
 fn prepare_images(ctx: &Ctx, plan: &Plan) -> Result<()> {
-    if let Some(tag) = &plan.image {
-        match docker::image_created(ctx, tag)? {
+    if let Some(image) = &plan.image {
+        match docker::image_label(ctx, &image.tag, LABEL_INPUTS)? {
             None => {
                 ctx.out.status(
                     "Building",
                     &format!(
-                        "{tag} from {} (each checkout runs an image of its own, and this one has none yet)",
+                        "{} from {} (each checkout runs an image of its own, and this one has none yet)",
+                        image.tag,
                         plan.flux.display()
                     ),
                 );
@@ -1040,20 +1064,14 @@ fn prepare_images(ctx: &Ctx, plan: &Plan) -> Result<()> {
                     false,
                 )?;
             }
-            Some(created) => {
-                if let Some(build) = plan
-                    .model
-                    .services
-                    .get(SERVICE)
-                    .and_then(|s| s.build.as_ref())
-                    && let Some(file) = newer_than(&created, &build_inputs(build))
-                {
-                    ctx.out.warn(&format!(
-                        "the image {tag} is older than {}: fpkg server build rebuilds it",
-                        file.display()
-                    ));
-                }
+            Some(built) if built != image.inputs => {
+                ctx.out.warn(&format!(
+                    "the image {} was built from other versions of the Dockerfile or the files in docker/ of {}: fpkg server build rebuilds it",
+                    image.tag,
+                    plan.flux.display()
+                ));
             }
+            Some(_) => {}
         }
     }
     for (name, service) in plan.model.started(plan.settings.db.as_str()) {
@@ -1063,7 +1081,7 @@ fn prepare_images(ctx: &Ctx, plan: &Plan) -> Result<()> {
         let Some(image) = &service.image else {
             continue;
         };
-        if docker::image_created(ctx, image)?.is_none() {
+        if !docker::image_exists(ctx, image)? {
             ctx.out.status("Pulling", image);
             plan.compose(ctx, &["pull".to_string(), name.clone()], "auto", false)?;
         }
@@ -1087,23 +1105,25 @@ fn build_inputs(build: &docker::BuildModel) -> Vec<PathBuf> {
     files
 }
 
-/// The first of `files` that changed after `created`, the creation time of an image as
-/// Docker writes it (RFC 3339).
-pub fn newer_than(created: &str, files: &[PathBuf]) -> Option<PathBuf> {
-    let created = time::OffsetDateTime::parse(
-        created.trim(),
-        &time::format_description::well_known::Rfc3339,
-    )
-    .ok()?;
-    let created = SystemTime::from(created) + Duration::from_secs(1);
-    files
-        .iter()
-        .find(|f| {
-            std::fs::metadata(f)
-                .and_then(|m| m.modified())
-                .is_ok_and(|m| m > created)
-        })
-        .cloned()
+/// The SHA-256 of the names and contents of `build_inputs`, which the image of a checkout
+/// is labelled with, so that `up` sees when it was built from other versions of them.
+pub fn inputs_hash(build: &docker::BuildModel) -> String {
+    let mut bytes = Vec::new();
+    for file in build_inputs(build) {
+        let name = file.strip_prefix(&build.context).unwrap_or(&file);
+        bytes.extend_from_slice(name.as_os_str().as_encoded_bytes());
+        bytes.push(0);
+        match std::fs::read(&file) {
+            Ok(content) => {
+                bytes.extend_from_slice(content.len().to_string().as_bytes());
+                bytes.push(0);
+                bytes.extend_from_slice(&content);
+            }
+            Err(_) => bytes.push(b'-'),
+        }
+        bytes.push(0);
+    }
+    fpkg_core::sha256_hex(&bytes)
 }
 
 /// `fpkg server up` and `fpkg server check` (which removes what it started afterwards).
@@ -1114,10 +1134,11 @@ fn up(ctx: &Ctx, start: &ServerStart, check: bool) -> Result<()> {
     if check {
         signals::catch();
     }
-    prepare_images(ctx, &plan)?;
+    let prepared = prepare_images(ctx, &plan);
     if signals::interrupted() {
         return Err(exit_silent(EXIT_INTERRUPTED));
     }
+    prepared?;
     create_mount_points(&plan.project)?;
     if !plan.stack.is_empty() {
         remove(ctx, &plan.stack, &[], true)?;
@@ -1684,7 +1705,7 @@ fn build(ctx: &Ctx, flag: Option<&Path>, extra: &[String]) -> Result<()> {
         env: &env,
     };
     let model = compose.model(ctx)?;
-    let Some(service) = model.services.get(SERVICE).filter(|s| s.build.is_some()) else {
+    let Some(image) = Image::of(&model, &flux) else {
         return Err(exit(
             EXIT_HUMAN,
             format!(
@@ -1693,12 +1714,13 @@ fn build(ctx: &Ctx, flag: Option<&Path>, extra: &[String]) -> Result<()> {
             ),
         ));
     };
-    let tag = image_tag(service.image.as_deref(), &flux);
     let mut args = vec!["build".to_string()];
     args.extend(extra.iter().cloned());
-    ctx.out
-        .status("Building", &format!("{tag} from {}", flux.display()));
-    compose.run(ctx, &build_override(&tag, &flux), &args, "auto", false)
+    ctx.out.status(
+        "Building",
+        &format!("{} from {}", image.tag, flux.display()),
+    );
+    compose.run(ctx, &build_override(&image, &flux), &args, "auto", false)
 }
 
 /// `fpkg server list`: the stacks whose server container has fpkg's label.

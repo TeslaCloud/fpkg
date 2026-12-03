@@ -24,8 +24,9 @@ use super::{Env, code, json, ok, read, text};
 /// - `config.json` is what `compose config --format json` prints, and `compose config`
 ///   prints the override;
 /// - `missing` is the start of the names of the images `image inspect` does not find,
-///   until `compose build` builds them; `compose-exit` is the exit code of `compose`;
-///   `context` the endpoint of the context.
+///   until `compose build` builds them, which takes `build-takes` seconds; `inputs` is the
+///   label of the images with the hash of the files they were built from; `compose-exit`
+///   is the exit code of `compose`; `context` the endpoint of the context.
 ///
 /// `compose` keeps the override in `override.yml`, the variables of the compose file in
 /// `compose-env` and its directory in `compose-cwd`. Every call goes to `calls`.
@@ -72,7 +73,10 @@ case "$1" in
       pat=$(cat "$d/missing")
       case "$tag" in "$pat"*) echo "Error response from daemon: No such image: $tag" >&2; exit 1 ;; esac
     fi
-    echo "2026-12-01T10:00:00.5Z" ;;
+    case "$*" in
+      *Labels*) cat "$d/inputs" 2>/dev/null || true ;;
+      *) echo "sha256:0123" ;;
+    esac ;;
   logs)
     cat "$d/log" 2>/dev/null || true
     case "$*" in
@@ -99,7 +103,7 @@ case "$1" in
       *" up -d"*)
         for kind in containers networks; do cp "$d/up/$kind/"* "$d/$kind/" 2>/dev/null; done
         for f in "$d/up/volumes/"*; do [ -f "$f" ] || continue; [ -f "$d/volumes/${f##*/}" ] || cp "$f" "$d/volumes/"; done ;;
-      *" build"*) rm -f "$d/missing" ;;
+      *" build"*) rm -f "$d/missing"; if [ -f "$d/build-takes" ]; then exec sleep "$(cat "$d/build-takes")"; fi ;;
       *" config") cat "$d/override.yml" ;;
     esac ;;
   *) echo "fake docker: unknown command $1" >&2; exit 64 ;;
@@ -687,13 +691,8 @@ fn check_leaves_what_it_did_not_start() {
     );
 }
 
-#[test]
-fn check_removes_what_it_started_after_sigterm() {
-    let s = Setup::new();
-    let root = s.root();
-    s.will_start(&root, true);
-    s.put("follow", "30");
-    s.put("log", "Starting the \"rp\" project\r\n");
+/// `fpkg server check`, sent SIGTERM once the stand-in has been called with `call`.
+fn check_until(s: &Setup, call: &str) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_fpkg"));
     c.args(["server", "check"])
         .current_dir(&s.project)
@@ -709,8 +708,8 @@ fn check_removes_what_it_started_after_sigterm() {
     }
     let child = c.spawn().unwrap();
     let t = Instant::now();
-    while !s.calls().iter().any(|l| l.starts_with("logs -f")) {
-        assert!(t.elapsed() < Duration::from_secs(20), "check never waited");
+    while !s.calls().iter().any(|l| l.starts_with(call)) {
+        assert!(t.elapsed() < Duration::from_secs(20), "no {call} in time");
         std::thread::sleep(Duration::from_millis(50));
     }
     let killed = Command::new("kill")
@@ -719,8 +718,19 @@ fn check_removes_what_it_started_after_sigterm() {
         .unwrap();
     assert!(killed.success());
     let o = child.wait_with_output().unwrap();
+    assert!(t.elapsed() < Duration::from_secs(20), "{}", text(&o));
     assert_eq!(o.status.code(), Some(130), "{}", text(&o));
-    assert!(t.elapsed() < Duration::from_secs(20));
+    o
+}
+
+#[test]
+fn check_removes_what_it_started_after_sigterm() {
+    let s = Setup::new();
+    let root = s.root();
+    s.will_start(&root, true);
+    s.put("follow", "30");
+    s.put("log", "Starting the \"rp\" project\r\n");
+    let o = check_until(&s, "logs -f");
     assert!(
         s.left("containers").is_empty() && s.left("networks").is_empty(),
         "{}",
@@ -731,6 +741,13 @@ fn check_removes_what_it_started_after_sigterm() {
         "{}",
         text(&o)
     );
+
+    s.clear_calls();
+    s.put("missing", "flux-dev:fpkg-");
+    s.put("build-takes", "30");
+    let o = check_until(&s, "compose --progress auto");
+    assert_eq!(verbs(&s), ["build flux"], "nothing starts: {}", text(&o));
+    assert!(s.left("containers").is_empty());
 }
 
 #[test]
@@ -1006,6 +1023,35 @@ fn images_are_built_or_pulled_before_the_boot() {
         s.calls()
             .iter()
             .any(|c| c.starts_with("compose --progress auto ") && c.ends_with(" build flux"))
+    );
+
+    let overlay = s.fake_file("override.yml");
+    let inputs = overlay
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("dev.fluxpkg.inputs: "))
+        .unwrap_or_else(|| panic!("{overlay}"))
+        .trim_matches('"')
+        .to_string();
+    let tag = overlay
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("image: "))
+        .unwrap()
+        .trim_matches('"')
+        .to_string();
+    s.put("inputs", &inputs);
+    let stale = "was built from other versions of the Dockerfile or the files in docker/";
+    let o = ok(s.fpkg(&["server", "up"]));
+    assert!(!stderr(&o).contains(stale), "{}", text(&o));
+    std::fs::create_dir_all(s.flux.join("docker")).unwrap();
+    std::fs::write(s.flux.join("docker/entrypoint.sh"), "#!/bin/sh\n").unwrap();
+    let o = ok(s.fpkg(&["server", "up"]));
+    assert!(
+        stderr(&o).contains(&format!(
+            "warning: the image {tag} {stale} of {}: fpkg server build rebuilds it",
+            flux.display()
+        )),
+        "{}",
+        text(&o)
     );
 
     s.clear_calls();
