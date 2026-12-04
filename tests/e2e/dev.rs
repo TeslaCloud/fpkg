@@ -817,7 +817,7 @@ fn signalled_at(s: &Setup, args: &[&str], call: &str, nth: usize, signal: Signal
     let group = format!("-{pid}");
     let kills: Vec<Vec<&str>> = match signal {
         Signal::Term => vec![vec!["-TERM", &pid]],
-        Signal::TermTwice => vec![vec!["-TERM", &pid], vec!["-TERM", &group]],
+        Signal::TermTwice => vec![vec!["-TERM", &pid], vec!["-TERM", "--", &group]],
         Signal::CtrlC => vec![vec!["-INT", "--", &group]],
         Signal::CtrlCAgain => vec![vec!["-INT", "--", &group], vec!["-INT", "--", &group]],
     };
