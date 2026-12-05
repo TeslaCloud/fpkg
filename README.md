@@ -763,8 +763,9 @@ fail.
   downloads. It leaves volumes that lack its label, with a warning, and refuses (exit 2) a
   stack that has only such volumes, or volumes created for another project directory.
 - `build [--flux DIR] [args...]` builds the image of the checkout (`docker compose build`, with
-  the words after the options: `--no-cache-filter lua_shared` downloads the newest build of
-  Flux's `lua_shared.so`).
+  the words after the options: `--pull` asks for newer base images). Every build takes the
+  newest binary modules, their packages and build of Flux's `lua_shared.so`, and downloads only
+  those that have changed.
 
 Ctrl+C or SIGTERM during `up`, `check` or `down` ends the step under way and exits 130, and a
 line on standard error says what fpkg finishes before it exits, or that the signal came after

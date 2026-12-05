@@ -455,13 +455,13 @@ fn arguments() {
         }
         other => panic!("{other:?}"),
     }
-    match parse(&["build", "--no-cache-filter", "lua_shared"])
+    match parse(&["build", "--build-arg", "LUA_SHARED=stock"])
         .unwrap()
         .1
     {
         DevCmd::Build { flux, args } => {
             assert_eq!(flux, None);
-            assert_eq!(args, ["--no-cache-filter", "lua_shared"]);
+            assert_eq!(args, ["--build-arg", "LUA_SHARED=stock"]);
         }
         other => panic!("{other:?}"),
     }

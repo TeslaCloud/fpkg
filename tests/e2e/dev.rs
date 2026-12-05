@@ -1497,7 +1497,7 @@ fn images_are_built_or_pulled_before_the_boot() {
     assert_eq!(verbs(&s), ["pull postgres", "--profile postgres up -d"]);
 
     s.clear_calls();
-    let o = ok(s.fpkg(&["dev", "build", "--no-cache-filter", "lua_shared"]));
+    let o = ok(s.fpkg(&["dev", "build", "--build-arg", "LUA_SHARED=stock"]));
     assert!(
         stderr(&o).contains(&format!("from {}", flux.display()))
             && stderr(&o).contains("Building flux-dev:fpkg-"),
@@ -1508,7 +1508,7 @@ fn images_are_built_or_pulled_before_the_boot() {
     assert_eq!(build.len(), 1);
     assert!(
         build[0].contains(" -p fpkg-build ")
-            && build[0].ends_with(" -f - build --no-cache-filter lua_shared"),
+            && build[0].ends_with(" -f - build --build-arg LUA_SHARED=stock"),
         "{build:?}"
     );
     let overlay = s.fake_file("override.yml");

@@ -402,8 +402,9 @@ pub enum DevCmd {
         volumes: bool,
     },
     /// Build the development image of the flux checkout, which its stacks run
-    /// (docker compose build). The words after the options are passed to docker
-    /// compose build (--no-cache-filter lua_shared)
+    /// (docker compose build), with the newest binary modules, their packages
+    /// and Lua library. The words after the options are passed to docker
+    /// compose build (--pull)
     Build {
         /// The flux checkout whose Dockerfile.dev to build (default: where
         /// packages/flux of the project resolves)

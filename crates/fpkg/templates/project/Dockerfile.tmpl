@@ -8,17 +8,26 @@
 # Everything up to and including the binary modules and the Lua library is the
 # same as in the development image of Flux, so the two images share those layers
 # and the server is only downloaded once.
-FROM alpine/git:2.54.1 AS deps
-RUN git clone --depth 1 https://github.com/TeslaCloud/flux-dependencies.git /deps
+#
+# The stages below fetch what changes more often than the server. Docker asks
+# their sources at every build and fetches them again only when they have
+# changed, so a build always takes their newest versions.
+ARG LUA_SHARED=flux
+
+FROM scratch AS deps
+ADD https://github.com/TeslaCloud/flux-dependencies.git /deps
 
 # Flux's build of the Lua library of the server, which replaces the stock
-# bin/linux64/lua_shared.so. An empty LUA_SHARED_URL keeps the stock library.
-# Build with "--no-cache-filter lua_shared" to download its newest version.
-FROM alpine:3.24 AS lua_shared
+# bin/linux64/lua_shared.so. Build with "--build-arg LUA_SHARED=stock" to keep
+# the stock library.
+FROM scratch AS lua_shared_flux
 ARG LUA_SHARED_URL=https://data.nighty.cloud/gmod/lua_shared.so
-RUN mkdir /lua_shared && if [ -n "$LUA_SHARED_URL" ]; then \
-      wget -q -O /lua_shared/lua_shared.so "$LUA_SHARED_URL"; \
-    fi
+ADD $LUA_SHARED_URL /lua_shared/lua_shared.so
+
+FROM scratch AS lua_shared_stock
+WORKDIR /lua_shared
+
+FROM lua_shared_$LUA_SHARED AS lua_shared
 
 FROM steamcmd/steamcmd:debian-trixie
 
