@@ -477,7 +477,8 @@ fn yaml_is_valid_and_reads_the_same_in_flux() {
         file(&plugin, "p/plugin.yml")
     );
     assert!(
-        file(&plugin, "p/plugin.yml").ends_with("author: \"Jo 'JD' O'Hara: Dev\"\n"),
+        file(&plugin, "p/plugin.yml")
+            .ends_with("author: \"Jo 'JD' O'Hara: Dev\"\nversion: 0.1.0\n"),
         "{}",
         file(&plugin, "p/plugin.yml")
     );

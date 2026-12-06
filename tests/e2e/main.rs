@@ -1744,7 +1744,7 @@ fn new_kinds_and_where_they_go() {
     );
     assert_eq!(
         read(&app.join("plugins/greeter/plugin.yml")),
-        "name: \"Greeter\"\ndescription: \"Greets players once their game has loaded.\"\nauthor: \"Test Author\"\n"
+        "name: \"Greeter\"\ndescription: \"Greets players once their game has loaded.\"\nauthor: \"Test Author\"\nversion: 0.1.0\n"
     );
     assert!(
         read(&app.join("plugins/greeter/plugin/sh_plugin.lua"))
