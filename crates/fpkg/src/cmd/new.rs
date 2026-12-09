@@ -183,10 +183,11 @@ impl Vars {
     /// The text of a placeholder: `{{id}}`, `{{title}}`, `{{author}}`, `{{date}}`,
     /// `{{flux}}` as they are, `{{global}}` (the id in PascalCase), and the
     /// variants quoted for a format: `_lua` (a Lua string literal), `_txt` (the
-    /// inside of a KeyValues string), `_yaml` (a YAML scalar), `_json`.
+    /// inside of a KeyValues string), `_yaml` (a YAML scalar, also as a key), `_json`.
     fn get(&self, key: &str) -> Option<String> {
         Some(match key {
             "id" => self.id.clone(),
+            "id_yaml" => yaml_str(&self.id),
             "global" => pascal_case(&self.id),
             "title" => self.title.clone(),
             "title_lua" => lua_str(&self.title),
@@ -265,18 +266,100 @@ fn txt_str(s: &str) -> String {
     s.replace('"', "'")
 }
 
-/// A quoted YAML scalar that reads the same in YAML and in the YAML parser of
-/// Flux, which knows no escapes: double quotes unless the text has `"` or `\`,
-/// else single quotes unless it has `'`, else double quotes with `"` written
-/// as `'` and `\` as `/`.
+/// The plain scalars that YAML 1.1 reads as null or a boolean in any letter
+/// case, in lowercase.
+const YAML_WORDS: &[&str] = &["null", "yes", "true", "on", "no", "false", "off"];
+
+/// A YAML scalar, for a value or a key in block style, that reads back as the
+/// text `s` in YAML 1.1 as libyaml and its common bindings resolve scalars,
+/// Flux among them. It is quoted much as the YAML writer of lua_shared quotes
+/// text, but always on one line, so that the scalar does not depend on the
+/// indentation of its place:
+///
+/// - double-quoted, with escapes, when the text holds a character that YAML
+///   does not take as it is (`yaml_escaped`: line breaks, tabs and the other
+///   control characters), when it is `y`, `Y`, `n` or `N` (booleans in the
+///   YAML 1.1 types, text in libyaml's bindings), and when it starts with a
+///   character that is not a letter, a digit or `_` and holds no `"` after it;
+/// - plain when it reads back as itself: it ends with no space, holds neither
+///   `: ` nor ` #` nor ends with `:`, is no word of `YAML_WORDS` in any letter
+///   case, and has a character that no number or timestamp has when it starts
+///   with a digit;
+/// - single-quoted, with `'` doubled, otherwise, the empty text included.
 fn yaml_str(s: &str) -> String {
-    if !s.contains(['"', '\\']) {
-        format!("\"{s}\"")
-    } else if !s.contains('\'') {
-        format!("'{s}'")
+    let Some(first) = s.chars().next() else {
+        return "''".into();
+    };
+    let word_start = first.is_alphanumeric() || first == '_';
+    if s.chars().any(yaml_escaped)
+        || matches!(s, "y" | "Y" | "n" | "N")
+        || (!word_start && !s[first.len_utf8()..].contains('"'))
+    {
+        yaml_double_quoted(s)
+    } else if word_start && yaml_plain(s) {
+        s.to_string()
     } else {
-        format!("\"{}\"", s.replace('"', "'").replace('\\', "/"))
+        format!("'{}'", s.replace('\'', "''"))
     }
+}
+
+/// Whether `c` is written as an escape in a YAML scalar: the characters that a
+/// YAML reader refuses in a text (the control characters but tab, line feed,
+/// carriage return and next line, and U+FFFE and U+FFFF), the line breaks
+/// (line feed, carriage return, next line, U+2028 and U+2029), which fold in a
+/// scalar, the tab, and the byte order mark U+FEFF.
+fn yaml_escaped(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}' | '\u{2029}' | '\u{FEFF}' | '\u{FFFE}' | '\u{FFFF}'
+        )
+}
+
+/// Whether the text `s`, which starts with a letter, a digit or `_` and holds no
+/// character of `yaml_escaped`, reads back as itself as a plain scalar.
+/// Readers that fold Unicode case read `ſ` as `s` and `ﬀ` as `ff` in the words.
+fn yaml_plain(s: &str) -> bool {
+    let word = s.replace('ſ', "s").replace('ﬀ', "ff").to_ascii_lowercase();
+    let numeric = |c: char| c.is_ascii_hexdigit() || "oOtTxXzZ_,.:+- ".contains(c);
+    !s.ends_with(char::is_whitespace)
+        && !s.ends_with(':')
+        && !s.contains(": ")
+        && !s.contains(" #")
+        && !YAML_WORDS.contains(&word.as_str())
+        && !(s.starts_with(|c: char| c.is_ascii_digit()) && s.chars().all(numeric))
+}
+
+/// The text `s` in double quotes, with `"`, `\` and the characters of
+/// `yaml_escaped` written as YAML's escapes.
+fn yaml_double_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\0' => out.push_str("\\0"),
+            '\u{7}' => out.push_str("\\a"),
+            '\u{8}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{b}' => out.push_str("\\v"),
+            '\u{c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            '\u{1b}' => out.push_str("\\e"),
+            '\u{85}' => out.push_str("\\N"),
+            '\u{2028}' => out.push_str("\\L"),
+            '\u{2029}' => out.push_str("\\P"),
+            c if yaml_escaped(c) && u32::from(c) < 0x100 => {
+                out.push_str(&format!("\\x{:02X}", u32::from(c)));
+            }
+            c if yaml_escaped(c) => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// `my_plugin` -> `My Plugin`.
@@ -417,10 +500,10 @@ pub fn new(ctx: &Ctx, opts: NewOpts) -> Result<()> {
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
     {
-        Some(t) if t.chars().any(char::is_control) => {
+        Some(t) if t.chars().any(yaml_escaped) => {
             return Err(exit(
                 EXIT_HUMAN,
-                "--title cannot hold line breaks or other control characters",
+                "--title cannot hold line breaks or other control characters, nor U+FEFF, U+FFFE or U+FFFF",
             ));
         }
         Some(t) => t,
@@ -664,7 +747,8 @@ fn new_plugin(ctx: &Ctx, vars: &Vars, minimal: bool) -> Result<()> {
     let note = match &project {
         Some(p) if p.gamemode => format!("Next: the project loads every plugin in {}, so {id} loads with it.", base.display()),
         Some(p) if p.id == "flux" => format!(
-            "Next: Flux loads one of its own plugins only when a gamemode project depends on it: add {id} to depends in the project's <project>.yml, or to a profile in config/profiles.yml."
+            "Next: Flux loads one of its own plugins only when a gamemode project depends on it: add {} to depends in the project's <project>.yml, or to a profile in config/profiles.yml.",
+            yaml_str(id)
         ),
         _ => "Next: move the plugin into the plugins/ folder of a gamemode project, which loads every plugin in it.".to_string(),
     };

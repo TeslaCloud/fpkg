@@ -1744,7 +1744,7 @@ fn new_kinds_and_where_they_go() {
     );
     assert_eq!(
         read(&app.join("plugins/greeter/plugin.yml")),
-        "name: \"Greeter\"\ndescription: \"Greets players once their game has loaded.\"\nauthor: \"Test Author\"\nversion: 0.1.0\n"
+        "name: Greeter\ndescription: \"Greets players once their game has loaded.\"\nauthor: Test Author\nversion: 0.1.0\n"
     );
     assert!(
         read(&app.join("plugins/greeter/plugin/sh_plugin.lua"))
@@ -1778,10 +1778,13 @@ fn new_kinds_and_where_they_go() {
     let o = ok(env.fpkg_in(&flux, &["new", "plugin", "framework_bit", "--minimal"]));
     assert!(flux.join("plugins/sh_framework_bit.lua").is_file());
     assert!(
-        text(&o).contains("only when a gamemode project depends on it"),
+        text(&o).contains("only when a gamemode project depends on it")
+            && text(&o).contains("add framework_bit to depends"),
         "{}",
         text(&o)
     );
+    let o = ok(env.fpkg_in(&flux, &["new", "plugin", "on", "--minimal"]));
+    assert!(text(&o).contains("add 'on' to depends"), "{}", text(&o));
 
     // Outside any project: a plugin in the current directory, packages and
     // addons as standalone package projects that check and pack.
@@ -1885,6 +1888,7 @@ fn new_kinds_and_where_they_go() {
         &["new", "widget", "x"][..],
         &["new", "project"][..],
         &["new", "package", "x", "--title", "two\nlines"][..],
+        &["new", "package", "x", "--title", "two\u{2028}lines"][..],
         &["--project", "install"][..],
     ] {
         code(env.fpkg_in(&outside, args), 2);

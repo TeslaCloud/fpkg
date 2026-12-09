@@ -391,106 +391,395 @@ fn keyvalues_are_valid() {
     );
 }
 
-/// The value of a quoted YAML scalar as YAML reads it.
+/// The text that a YAML scalar on one line stands for when YAML 1.1 reads it as
+/// a string: single-quoted with `''` for `'`, double-quoted with libyaml's
+/// escapes, or plain when `plain_is_text` holds. `None` for a scalar of
+/// another type, one that is not valid, and one that holds a character that
+/// has to be escaped.
 fn yaml_value(s: &str) -> Option<String> {
-    if let Some(inner) = s.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')) {
+    if s.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{FEFF}' | '\u{FFFE}' | '\u{FFFF}'
+            )
+    }) {
+        return None;
+    }
+    if let Some(inner) = s.strip_prefix('\'') {
+        let inner = inner.strip_suffix('\'')?;
         if inner.replace("''", "").contains('\'') {
             return None;
         }
         return Some(inner.replace("''", "'"));
     }
-    let inner = s.strip_prefix('"')?.strip_suffix('"')?;
+    if let Some(inner) = s.strip_prefix('"') {
+        return unescape_yaml(inner.strip_suffix('"')?);
+    }
+    plain_is_text(s).then(|| s.to_string())
+}
+
+/// The inside of a double-quoted YAML scalar with its escapes read; `None` for
+/// a `"` that is not escaped and an escape that libyaml does not know.
+fn unescape_yaml(inner: &str) -> Option<String> {
     let mut out = String::new();
     let mut chars = inner.chars();
     while let Some(c) = chars.next() {
         match c {
             '"' => return None,
-            '\\' => match chars.next()? {
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                _ => return None,
-            },
-            c => out.push(c),
+            '\\' => {}
+            c => {
+                out.push(c);
+                continue;
+            }
         }
+        let e = chars.next()?;
+        let digits = match e {
+            'x' => 2,
+            'u' => 4,
+            'U' => 8,
+            _ => 0,
+        };
+        if digits > 0 {
+            let hex: String = chars.by_ref().take(digits).collect();
+            if hex.len() != digits || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+            continue;
+        }
+        out.push(match e {
+            '0' => '\0',
+            'a' => '\u{7}',
+            'b' => '\u{8}',
+            't' | '\t' => '\t',
+            'n' => '\n',
+            'v' => '\u{b}',
+            'f' => '\u{c}',
+            'r' => '\r',
+            'e' => '\u{1b}',
+            ' ' => ' ',
+            '"' => '"',
+            '/' => '/',
+            '\\' => '\\',
+            'N' => '\u{85}',
+            '_' => '\u{a0}',
+            'L' => '\u{2028}',
+            'P' => '\u{2029}',
+            _ => return None,
+        });
     }
     Some(out)
 }
 
-/// The value as the YAML parser of Flux reads it: from quote to the next one
-/// of the same kind, with no escapes.
-fn flux_yaml_value(s: &str) -> Option<String> {
-    let q = s.chars().next()?;
-    if q != '"' && q != '\'' {
-        return None;
-    }
-    let inner = &s[1..];
-    let end = inner.find(q)?;
-    (end == inner.len() - 1).then(|| inner[..end].to_string())
+/// Whether a plain scalar in block style is valid and reads as its own text in
+/// YAML 1.1, in Flux as in the other readers: it does not start with an
+/// indicator or a space, holds neither `: ` nor ` #`, ends with neither `:`
+/// nor a space, is not null, a boolean (`y` and `n` too, in any letter case,
+/// with `ſ` for `s` and `ﬀ` for `ff`), a merge key, a value key, a symbol or a
+/// special float, and is not made of nothing but the characters of numbers and
+/// timestamps when it starts with a digit.
+fn plain_is_text(s: &str) -> bool {
+    let Some(first) = s.chars().next() else {
+        return false;
+    };
+    let word = s.replace('ſ', "s").replace('ﬀ', "ff").to_lowercase();
+    let numeric = |c: char| c.is_ascii_hexdigit() || "oOtTxXzZ_,.:+- ".contains(c);
+    !first.is_whitespace()
+        && !"-?:,[]{}#&*!|>'\"%@`~+.<=".contains(first)
+        && !s.ends_with(char::is_whitespace)
+        && !s.ends_with(':')
+        && !s.contains(": ")
+        && !s.contains(" #")
+        && !["null", "yes", "true", "on", "no", "false", "off", "y", "n"].contains(&word.as_str())
+        && !(first.is_ascii_digit() && s.chars().all(numeric))
 }
 
+/// Text that YAML reads as something else, or cannot hold, unless it is quoted.
+const YAML_TRICKY: &[&str] = &[
+    "",
+    "Yes",
+    "123",
+    "- item",
+    "a: b #c",
+    "12:30",
+    "2026-12-08",
+    "~",
+    "Back\\slash \"quoted\"",
+    "All ' \" \\ : #",
+    "\"Quoted\"",
+    "'Single'",
+    " spaced ",
+    "Tab\there",
+    "Two\nlines",
+    "Ünïcödé",
+    "\u{2028}",
+];
+
+/// The parts of the templates that hold a placeholder read back as the text
+/// of the placeholder: a `_yaml` placeholder as its value, and a plain one as
+/// text that YAML does not read as anything else, for ids that YAML would read
+/// as booleans or null unquoted, and for titles and authors that YAML would
+/// read as something else or cannot hold.
 #[test]
-fn yaml_is_valid_and_reads_the_same_in_flux() {
-    for v in [
-        vars("demo", "Demo"),
-        tricky("my_cool_thing"),
-        vars("demo", "Back\\slash \"quoted\""),
-        vars("demo", "All ' \" \\ : #"),
-    ] {
-        for (what, files) in every_list(&v) {
-            for (path, text) in files.iter().filter(|(p, _)| {
-                p.ends_with(".yml") && p != ".proofreader.yml" && p != "docker-compose.yml"
-            }) {
+fn yaml_placeholders_read_back_as_their_text() {
+    let ids = ["demo", "yes", "on", "off", "null", "true", "no", "y", "n"];
+    let templates: Vec<&Template> = GAMEMODE_PROJECT
+        .iter()
+        .chain(PLUGIN)
+        .filter(|(p, _)| {
+            p.ends_with(".yml") && *p != ".proofreader.yml" && *p != "docker-compose.yml"
+        })
+        .collect();
+    assert_eq!(templates.len(), 5);
+    let mut checked = 0;
+    for (i, id) in ids.iter().enumerate() {
+        for (j, title) in YAML_TRICKY.iter().enumerate() {
+            let v = Vars {
+                author: YAML_TRICKY[(i + j) % YAML_TRICKY.len()].into(),
+                ..vars(id, title)
+            };
+            for (path, text) in &templates {
                 for line in text
                     .lines()
-                    .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+                    .map(str::trim_start)
+                    .filter(|l| l.contains("{{") && !l.starts_with('#'))
                 {
-                    let Some((key, value)) = line.split_once(": ") else {
-                        assert!(
-                            line.trim_end().ends_with(':') || line.trim_start().starts_with("- "),
-                            "{what}: {path}: {line}"
-                        );
-                        continue;
+                    let parts = match line.split_once(": ") {
+                        Some((key, value)) => vec![key, value],
+                        None => vec![line.strip_suffix(':').unwrap_or(line)],
                     };
-                    assert!(!key.contains(['"', '\'']), "{what}: {path}: {line}");
-                    if value.starts_with(['"', '\'']) {
-                        let yaml = yaml_value(value).unwrap_or_else(|| {
-                            panic!("{what}: {path}: invalid YAML scalar {value}")
-                        });
-                        assert_eq!(Some(yaml), flux_yaml_value(value), "{what}: {path}: {line}");
-                    } else {
-                        assert!(
-                            !value.contains(": ")
-                                && !value.contains(" #")
-                                && !value
-                                    .starts_with(['{', '[', '&', '*', '!', '|', '>', '@', '`']),
-                            "{what}: {path}: {line}"
+                    for part in parts {
+                        let expected = render(&part.replace("_yaml}}", "}}"), &v);
+                        let written = render(part, &v);
+                        assert_eq!(
+                            yaml_value(&written).as_deref(),
+                            Some(expected.as_str()),
+                            "{path}: {line} with {v:?} is {written}"
                         );
+                        checked += 1;
                     }
                 }
             }
         }
     }
+    assert!(checked > 1000, "{checked}");
     let plugin = plugin_files(&tricky("p"), false);
-    assert!(
-        file(&plugin, "p/plugin.yml").starts_with("name: \"O'Neil's 'Big': RP\"\n"),
-        "{}",
-        file(&plugin, "p/plugin.yml")
-    );
-    assert!(
-        file(&plugin, "p/plugin.yml")
-            .ends_with("author: \"Jo 'JD' O'Hara: Dev\"\nversion: 0.1.0\n"),
-        "{}",
-        file(&plugin, "p/plugin.yml")
-    );
-    assert_eq!(yaml_value(&yaml_str("O'Neil: RP")).unwrap(), "O'Neil: RP");
     assert_eq!(
-        yaml_value(&yaml_str("The \"Big\" One")).unwrap(),
-        "The \"Big\" One"
+        file(&plugin, "p/plugin.yml"),
+        "name: 'O''Neil''s \"Big\": RP'\ndescription: \"Greets players once their game has loaded.\"\nauthor: 'Jo \"JD\" O''Hara: Dev'\nversion: 0.1.0\n"
     );
-    assert_eq!(
-        yaml_value(&yaml_str("O'Neil's \"Big\": RP")).unwrap(),
-        "O'Neil's 'Big': RP"
+    let plugin = plugin_files(&vars("yes", "Yes Plugin"), false);
+    assert!(
+        file(&plugin, "yes/plugin.yml").starts_with("name: Yes Plugin\n"),
+        "{}",
+        file(&plugin, "yes/plugin.yml")
     );
+    let config = file(&plugin, "yes/plugin/config/config.yml");
+    assert!(
+        config.starts_with("categories:\n  'yes':\n    name: config.yes.title\n")
+            && config.contains("\n  yes_greeting:\n")
+            && config.contains("\n    category: 'yes'\n"),
+        "{config}"
+    );
+    let en = file(&plugin, "yes/plugin/languages/en.yml");
+    assert!(
+        en.contains("\n  config:\n    'yes':\n      title: Yes Plugin\n")
+            && en.contains("\n  notification:\n    'yes':\n"),
+        "{en}"
+    );
+    let project = gamemode_project_files(&vars("y", "Y"), false, false);
+    assert!(
+        file(&project, "project/languages/en.yml").contains("\nen:\n  \"y\":\n"),
+        "{}",
+        file(&project, "project/languages/en.yml")
+    );
+    let project = gamemode_project_files(&vars("true", "True"), false, true);
+    assert!(
+        file(&project, "docker-compose.yml").contains("\n    image: 'true'\n"),
+        "{}",
+        file(&project, "docker-compose.yml")
+    );
+}
+
+/// What `yaml_str` writes, by the rule that decides it. Each of these reads
+/// back as its text in libyaml's bindings and in Flux's reader.
+#[test]
+fn yaml_scalars() {
+    for (text, scalar) in [
+        ("Demo", "Demo"),
+        ("My Cool RP", "My Cool RP"),
+        ("a  b", "a  b"),
+        ("_private", "_private"),
+        ("O'Neil", "O'Neil"),
+        ("say \"hi\"", "say \"hi\""),
+        ("back\\slash", "back\\slash"),
+        ("C:\\games", "C:\\games"),
+        ("a:b", "a:b"),
+        ("C# RP", "C# RP"),
+        ("http://x.org/a#b", "http://x.org/a#b"),
+        ("a, [b] {c}", "a, [b] {c}"),
+        ("Ünïcödé", "Ünïcödé"),
+        ("Привет", "Привет"),
+        ("日本語", "日本語"),
+        ("Ⅻ", "Ⅻ"),
+        ("yess", "yess"),
+        ("Yes!", "Yes!"),
+        ("2Fort", "2Fort"),
+        ("1st Squad", "1st Squad"),
+        ("10%", "10%"),
+        ("12:30 PM", "12:30 PM"),
+        ("0xG", "0xG"),
+        ("", "''"),
+        ("yes", "'yes'"),
+        ("Yes", "'Yes'"),
+        ("NO", "'NO'"),
+        ("on", "'on'"),
+        ("Off", "'Off'"),
+        ("true", "'true'"),
+        ("False", "'False'"),
+        ("null", "'null'"),
+        ("NULL", "'NULL'"),
+        ("yeſ", "'yeſ'"),
+        ("oﬀ", "'oﬀ'"),
+        ("123", "'123'"),
+        ("0", "'0'"),
+        ("1,000", "'1,000'"),
+        ("1_000", "'1_000'"),
+        ("0x1F", "'0x1F'"),
+        ("0b101", "'0b101'"),
+        ("0o17", "'0o17'"),
+        ("017", "'017'"),
+        ("0189", "'0189'"),
+        ("1.5", "'1.5'"),
+        ("1.", "'1.'"),
+        ("1.0e+3", "'1.0e+3'"),
+        ("1e3", "'1e3'"),
+        ("1.0.0", "'1.0.0'"),
+        ("3D", "'3D'"),
+        ("12:30", "'12:30'"),
+        ("1:30:00.5", "'1:30:00.5'"),
+        ("2026-12-08", "'2026-12-08'"),
+        ("2026-12-08 10:20:30 +02:00", "'2026-12-08 10:20:30 +02:00'"),
+        ("2026-12-08T10:20:30.5Z", "'2026-12-08T10:20:30.5Z'"),
+        ("trail ", "'trail '"),
+        ("a: b", "'a: b'"),
+        ("ends:", "'ends:'"),
+        ("a #b", "'a #b'"),
+        ("x\u{a0}", "'x\u{a0}'"),
+        ("\"double\"", "'\"double\"'"),
+        ("\"a\" b", "'\"a\" b'"),
+        ("O'Neil's \"Big\": RP", "'O''Neil''s \"Big\": RP'"),
+        ("1: \"x\"", "'1: \"x\"'"),
+        ("y", "\"y\""),
+        ("Y", "\"Y\""),
+        ("n", "\"n\""),
+        ("N", "\"N\""),
+        ("~", "\"~\""),
+        (".inf", "\".inf\""),
+        ("-.inf", "\"-.inf\""),
+        (".NaN", "\".NaN\""),
+        ("+7", "\"+7\""),
+        ("-1", "\"-1\""),
+        (":sym", "\":sym\""),
+        (":\"sym\"", "':\"sym\"'"),
+        ("<<", "\"<<\""),
+        ("=", "\"=\""),
+        (" lead", "\" lead\""),
+        ("#tag", "\"#tag\""),
+        ("- item", "\"- item\""),
+        ("-x", "\"-x\""),
+        ("---", "\"---\""),
+        ("[a]", "\"[a]\""),
+        ("{a}", "\"{a}\""),
+        ("&anchor", "\"&anchor\""),
+        ("*alias", "\"*alias\""),
+        ("!tag", "\"!tag\""),
+        ("|", "\"|\""),
+        (">", "\">\""),
+        ("%YAML", "\"%YAML\""),
+        ("@at", "\"@at\""),
+        ("`tick", "\"`tick\""),
+        ("?", "\"?\""),
+        (",", "\",\""),
+        ("'single'", "\"'single'\""),
+        ("\\back", "\"\\\\back\""),
+        ("\"", "\"\\\"\""),
+        ("😀 RP", "\"😀 RP\""),
+        ("\u{a0}x", "\"\u{a0}x\""),
+        ("\u{301}a", "\"\u{301}a\""),
+        ("a\tb", "\"a\\tb\""),
+        ("Two\nlines", "\"Two\\nlines\""),
+        ("trailing\n", "\"trailing\\n\""),
+        ("\r", "\"\\r\""),
+        ("a\u{85}b", "\"a\\Nb\""),
+        ("a\u{2028}b", "\"a\\Lb\""),
+        ("a\u{2029}b", "\"a\\Pb\""),
+        ("\u{feff}bom", "\"\\uFEFFbom\""),
+        ("\0", "\"\\0\""),
+        ("\u{7}\u{8}\u{b}\u{c}\u{1b}", "\"\\a\\b\\v\\f\\e\""),
+        ("\u{1}", "\"\\x01\""),
+        ("\u{7f}", "\"\\x7F\""),
+        ("\u{9f}", "\"\\x9F\""),
+        ("\u{fffe}\u{ffff}", "\"\\uFFFE\\uFFFF\""),
+        ("O'Neil \"x\"\t\\", "\"O'Neil \\\"x\\\"\\t\\\\\""),
+    ] {
+        assert_eq!(yaml_str(text), scalar, "{text:?}");
+        assert_eq!(yaml_value(scalar).as_deref(), Some(text), "{scalar}");
+    }
+}
+
+/// Every text, of pieces that YAML reads in a special way put together, is
+/// written on one line as a scalar that reads back as it.
+#[test]
+fn yaml_str_reads_back() {
+    const CHARS: &str = "aZ019 :#'\"\\-.,[}&*!|>%@`?~+_=exTyN\t\n\r\u{85}\u{2028}\u{2029}\u{feff}\u{a0}éſﬀ😀\0\u{1b}\u{7f}\u{9f}\u{fffe}\u{ffff}";
+    const WORDS: &[&str] = &[
+        "  ",
+        "<<",
+        "yes",
+        "Off",
+        "null",
+        "true",
+        ".inf",
+        "0x",
+        "1,0",
+        "1.0e+3",
+        "12:30",
+        "2026-12-08",
+    ];
+    let pieces: Vec<String> = CHARS
+        .chars()
+        .map(String::from)
+        .chain(WORDS.iter().map(|w| w.to_string()))
+        .collect();
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % n as u64).unwrap()
+    };
+    for _ in 0..50_000 {
+        let text: String = (0..=next(4))
+            .map(|_| pieces[next(pieces.len())].as_str())
+            .collect();
+        let scalar = yaml_str(&text);
+        assert_eq!(
+            yaml_value(&scalar).as_deref(),
+            Some(text.as_str()),
+            "{text:?}"
+        );
+        assert!(!scalar.contains(['\n', '\r', '\t']), "{text:?}: {scalar}");
+    }
+    for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
+        let text = c.to_string();
+        assert_eq!(
+            yaml_value(&yaml_str(&text)).as_deref(),
+            Some(text.as_str()),
+            "{c:?}"
+        );
+    }
 }
 
 #[test]
